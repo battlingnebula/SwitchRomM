@@ -147,6 +147,9 @@ bool onRomListAction(App& app, Action action) {
 bool onDetailAction(App& app, Action action) {
     switch (action) {
         case Action::Select:
+            launchSelectedRom(app);
+            return true;
+        case Action::OpenSearch:
             queueSelectedRom(app);
             return true;
         case Action::Back: {

@@ -6,6 +6,7 @@
 #include "romm/logger.hpp"
 #include "romm/platform_prefs.hpp"
 #include "romm/speed_test.hpp"
+#include "romm/util.hpp"
 
 #include <SDL2/SDL.h>
 
@@ -34,6 +35,24 @@ void startSpeedTest(App& app) {
             logWarn("Startup speed test failed: " + err);
         }
     });
+}
+
+std::string retroArchCoreForPlatform(const std::string& platformSlug) {
+    const std::string slug = util::toLowerAscii(platformSlug);
+    if (slug == "snes") {
+        return "sdmc:/retroarch/cores/snes9x_libretro_libnx.nro";
+    }
+    if (slug == "gb" || slug == "gbc" || slug == "gba") {
+        return "sdmc:/retroarch/cores/mgba_libretro_libnx.nro";
+    }
+    if (slug == "genesis" || slug == "megadrive" || slug == "gamegear" || slug == "mastersystem" ||
+        slug == "segacd") {
+        return "sdmc:/retroarch/cores/genesis_plus_gx_libretro_libnx.nro";
+    }
+    if (slug == "nes") {
+        return "sdmc:/retroarch/cores/fceumm_libretro_libnx.nro";
+    }
+    return {};
 }
 
 void logConfigSummary(const Config& config) {
@@ -96,6 +115,7 @@ void loadLocalStorage(App& app) {
         logWarn("Platform prefs load failed: " + prefsError);
     }
     ensureDirectory(config.downloadDir);
+    ensureDirectory(romsRootDir(config));
 
     app.downloads.loadSaved(config);
     app.storageInitialized = true;
@@ -148,6 +168,35 @@ void logEarlyFrame(App& app) {
                  "UI");
     }
     frame++;
+}
+
+bool launchSelectedRom(App& app) {
+    const Status& status = app.status;
+    if (status.roms.empty() || status.selectedRomIndex < 0 ||
+        static_cast<size_t>(status.selectedRomIndex) >= status.roms.size()) {
+        return false;
+    }
+    const Game& game = status.roms[status.selectedRomIndex];
+    const std::string romPath = findInstalledRomPath(game, app.config);
+    if (romPath.empty()) {
+        logLine("Play ignored: ROM is not installed yet for " + game.title);
+        return false;
+    }
+    const std::string corePath = retroArchCoreForPlatform(game.platformSlug);
+    if (corePath.empty()) {
+        logWarn("Play unavailable: no RetroArch core mapped for platform '" + game.platformSlug + "'");
+        return false;
+    }
+    if (!fileExists(corePath)) {
+        logWarn("Play unavailable: RetroArch core missing at " + corePath);
+        return false;
+    }
+    logLine("Launching via RetroArch: core=" + corePath + " rom=" + romPath);
+    app.pendingLaunchCore = corePath;
+    app.pendingLaunchRom = romPath;
+    app.running = false;
+    app.downloads.stop();
+    return true;
 }
 
 void stopApp(App& app) {

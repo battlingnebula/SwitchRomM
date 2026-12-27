@@ -1,3 +1,4 @@
+#include "romm/filesystem.hpp"
 #include "romm/text.hpp"
 #include "romm/ui/font.hpp"
 #include "romm/ui/views.hpp"
@@ -35,14 +36,17 @@ void drawCover(const FrameContext& frame, const Game& game, const SDL_Rect& cove
 void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
     SDL_Renderer* renderer = frame.renderer;
     chrome.header = "DETAIL";
-    chrome.controls = "A=queue+open B=back Y=queue Plus=exit";
+    chrome.controls = "X=install B=back Y=queue Plus=exit";
     if (frame.snap.romsVisible.empty()) {
         drawText(renderer, 80, 120, "No ROM selected.", kWhite);
         return;
     }
 
     const Game& game = frame.snap.romsVisible[0];
+    const bool installed = !findInstalledRomPath(game, frame.config).empty();
     chrome.header = "DETAIL [" + fitText(game.title, 760) + "]";
+    chrome.controls = installed ? "A=play X=queue+open B=back Y=queue Plus=exit"
+                                : "X=install B=back Y=queue Plus=exit";
 
     const SDL_Rect cover{70, 110, 240, 240};
     drawCover(frame, game, cover);
@@ -53,7 +57,7 @@ void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
              fitText(game.title, kScreenWidth - cover.x - 12 - kTextMargin * 2), kWhite);
 
     const int textX = info.x + 16;
-    constexpr int kLineHeight = 40;
+    constexpr int kLineHeight = 34;
     int y = info.y + 16;
     // "Label=value", with the value cut to what is left of the panel's width.
     auto field = [&](const std::string& label, const std::string& value) {
@@ -64,6 +68,7 @@ void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
     field("Size=", humanSize(game.sizeBytes));
     field("ID=", game.id);
     field("FsName=", game.fsName);
+    field("Status=", installed ? "Installed" : "Not installed");
     drawText(renderer, textX, y, "Queue size=" + std::to_string(frame.snap.queueCount), kWhite);
 }
 

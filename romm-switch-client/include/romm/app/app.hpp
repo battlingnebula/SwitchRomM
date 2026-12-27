@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 #include <thread>
 
 namespace romm {
@@ -53,6 +54,9 @@ struct App {
     bool burnInStartedWhenIdle{false};
     // Milliseconds since boot, sampled once per frame (drives pairing timeouts).
     uint64_t nowMs{0};
+    // When set, main() hands off to this RetroArch core + ROM via envSetNextLoad() on exit.
+    std::string pendingLaunchCore;
+    std::string pendingLaunchRom;
 };
 
 // Start the background workers each area uses.
@@ -78,6 +82,9 @@ void startBurnInWhenIdle(App& app);
 
 // Debug log of the first few frames, to help diagnose a crash right after launch.
 void logEarlyFrame(App& app);
+
+// Launch the currently selected ROM in RetroArch if installed and its core exists on SD.
+bool launchSelectedRom(App& app);
 
 // Stop downloads and every worker, and save the queue. Rendering is torn down separately.
 void stopApp(App& app);

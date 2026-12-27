@@ -63,6 +63,10 @@ int main(int argc, char** argv) {
         romfsExit();
     }
     app.render.covers.stop();
+    if (!app.pendingLaunchCore.empty() && !app.pendingLaunchRom.empty()) {
+        const std::string args = "\"" + app.pendingLaunchCore + "\" \"" + app.pendingLaunchRom + "\"";
+        envSetNextLoad(app.pendingLaunchCore.c_str(), args.c_str());
+    }
     romm::stopSystemServices();
     return 0;
 }
