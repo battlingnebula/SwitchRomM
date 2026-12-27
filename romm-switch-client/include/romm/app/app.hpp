@@ -57,6 +57,8 @@ struct App {
     // When set, main() hands off to this RetroArch core + ROM via envSetNextLoad() on exit.
     std::string pendingLaunchCore;
     std::string pendingLaunchRom;
+    // When true, enqueueEnrichedRom() starts downloading immediately instead of stopping in QUEUE.
+    bool autoStartAfterEnqueue{false};
 };
 
 // Start the background workers each area uses.

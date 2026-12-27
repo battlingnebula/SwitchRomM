@@ -43,6 +43,7 @@ void enqueueEnrichedRom(App& app, Game enriched) {
     item.game = enriched;
     item.bundle = bundle;
     if (!app.downloads.enqueue(std::move(item))) {
+        app.autoStartAfterEnqueue = false;
         logLine("ROM already queued this session: " + enriched.title);
         app.render.traceNextFrames(kTraceFramesAfterDuplicate);
         return;
@@ -63,6 +64,10 @@ void enqueueEnrichedRom(App& app, Game enriched) {
     logLine("Queued ROM: " + enriched.title + " | Queue size=" + std::to_string(app.downloads.queueSize()));
     app.render.traceNextFrames(kTraceFramesAfterNavigation);
     app.viewChangedThisFrame = true;
+    if (app.autoStartAfterEnqueue) {
+        app.autoStartAfterEnqueue = false;
+        startQueuedDownloads(app);
+    }
 }
 
 } // namespace
@@ -113,6 +118,7 @@ void pollEnrichedRom(App& app) {
         enqueueEnrichedRom(app, std::move(result->game));
         return;
     }
+    app.autoStartAfterEnqueue = false;
     status.currentView = Status::View::ERROR;
     status.lastError = result->error;
     status.lastErrorInfo =

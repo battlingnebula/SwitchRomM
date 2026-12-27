@@ -149,7 +149,12 @@ bool onDetailAction(App& app, Action action) {
         case Action::Select:
             launchSelectedRom(app);
             return true;
+        case Action::StartDownload:
+            app.autoStartAfterEnqueue = true;
+            queueSelectedRom(app);
+            return true;
         case Action::OpenSearch:
+            app.autoStartAfterEnqueue = false;
             queueSelectedRom(app);
             return true;
         case Action::Back: {
