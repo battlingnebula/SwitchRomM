@@ -127,6 +127,16 @@ int clampSelection(int index, size_t count);
 
 // One drawer per view. Each draws the view body and fills in its header and footer text.
 void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome);
+
+// Home Menu pinned favorites & touch hit-testing helpers
+void togglePinGame(const Game& game, const Config& config);
+bool isGamePinned(const std::string& gameId, const Config& config);
+std::string getPinNotice(); // non-empty while a toast message is active
+const std::vector<Game>& getPinnedGames(const Config& config);
+void toggleBgmMute();
+int hitTestPlatformCard(int x, int y, size_t total, int selected);
+int hitTestPinnedTile(int x, int y, const Config& config);
+int hitTestHomePill(int x, int y);
 void drawRomListView(const FrameContext& frame, ViewChrome& chrome);
 void drawDetailView(const FrameContext& frame, ViewChrome& chrome);
 void drawQueueView(const FrameContext& frame, ViewChrome& chrome);

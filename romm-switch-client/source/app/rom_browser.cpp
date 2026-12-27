@@ -2,13 +2,21 @@
 
 #include "romm/api.hpp"
 #include "romm/app/app.hpp"
+#include "romm/filesystem.hpp"
+#include "romm/json.hpp"
 #include "romm/logger.hpp"
 #include "romm/network.hpp"
 
 #include <SDL2/SDL.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
 #include <optional>
+#include <sstream>
+#include <thread>
 #include <unordered_set>
 
 namespace romm {
@@ -16,6 +24,262 @@ namespace romm {
 namespace {
 
 constexpr int kTraceFramesAfterNavigation = 8;
+
+std::string jsonEscape(const std::string& in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (unsigned char c : in) {
+        switch (c) {
+            case '"':
+                out += "\\\"";
+                break;
+            case '\\':
+                out += "\\\\";
+                break;
+            case '\n':
+                out += "\\n";
+                break;
+            case '\r':
+                out += "\\r";
+                break;
+            case '\t':
+                out += "\\t";
+                break;
+            default:
+                if (c < 0x20) {
+                    char buf[8]{};
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::string libraryCacheDir(const Config& cfg) {
+    return cfg.downloadDir + "/library_cache";
+}
+
+bool writeFileAtomic(const std::string& path, const std::string& content) {
+    const std::string tmp = path + ".tmp";
+    std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.close();
+    if (!out.good()) {
+        std::remove(tmp.c_str());
+        return false;
+    }
+    std::remove(path.c_str());
+    return std::rename(tmp.c_str(), path.c_str()) == 0;
+}
+
+bool readFileAll(const std::string& path, std::string& out) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    out = oss.str();
+    return !out.empty();
+}
+
+void savePlatformsCache(const Config& cfg, const std::vector<Platform>& platforms) {
+    if (cfg.downloadDir.empty() || platforms.empty()) {
+        return;
+    }
+    ensureDirectory(libraryCacheDir(cfg));
+    std::ostringstream oss;
+    oss << "[";
+    for (size_t i = 0; i < platforms.size(); ++i) {
+        const Platform& p = platforms[i];
+        if (i) {
+            oss << ",";
+        }
+        oss << "{\"id\":\"" << jsonEscape(p.id) << "\",\"name\":\"" << jsonEscape(p.name)
+            << "\",\"slug\":\"" << jsonEscape(p.slug) << "\",\"romCount\":" << p.romCount << "}";
+    }
+    oss << "]";
+    writeFileAtomic(libraryCacheDir(cfg) + "/platforms.json", oss.str());
+}
+
+bool loadPlatformsCache(const Config& cfg, std::vector<Platform>& outPlatforms) {
+    std::string raw;
+    if (cfg.downloadDir.empty() || !readFileAll(libraryCacheDir(cfg) + "/platforms.json", raw)) {
+        return false;
+    }
+    json::Document doc;
+    if (!doc.parse(raw) || !doc.root().isArray()) {
+        return false;
+    }
+    outPlatforms.clear();
+    for (json::Value o : doc.root().items()) {
+        if (!o.isObject()) {
+            continue;
+        }
+        Platform p;
+        p.id = o["id"].text();
+        p.name = o["name"].stringOr();
+        p.slug = o["slug"].stringOr();
+        if (auto rc = o["romCount"].integer()) {
+            p.romCount = static_cast<int>(*rc);
+        }
+        if (!p.id.empty()) {
+            outPlatforms.push_back(std::move(p));
+        }
+    }
+    return !outPlatforms.empty();
+}
+
+std::string platformRomsCachePath(const Config& cfg, const std::string& pid) {
+    return libraryCacheDir(cfg) + "/platform_" + safePathComponent(pid) + ".json";
+}
+
+std::atomic<bool> gCoverPrefetchRunning{false};
+
+std::string prefetchCoverDiskPath(const Config& cfg, const std::string& url) {
+    uint64_t hash = 1469598103934665603ULL; // FNV-1a 64-bit (matches cover_cache.cpp)
+    for (unsigned char c : url) {
+        hash ^= c;
+        hash *= 1099511628211ULL;
+    }
+    char hex[17]{};
+    std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(hash));
+    return cfg.downloadDir + "/covers/" + hex + ".img";
+}
+
+void startCoverPrefetchForPlatform(const Config& cfg, const std::vector<Game>& games, const std::string& platName) {
+    // Disabled: spawning a detached std::thread with concurrent libcurl/SD I/O crashes on Switch.
+    (void)cfg;
+    (void)games;
+    (void)platName;
+    return;
+    if (cfg.downloadDir.empty() || games.empty() || !internetConnected()) {
+        return;
+    }
+    bool expected = false;
+    if (!gCoverPrefetchRunning.compare_exchange_strong(expected, true)) {
+        return; // another platform prefetch is already running
+    }
+    std::vector<std::string> urls;
+    urls.reserve(games.size());
+    for (const auto& g : games) {
+        if (!g.coverUrl.empty()) {
+            urls.push_back(g.coverUrl);
+        }
+    }
+    Config cfgCopy = cfg;
+    std::string label = platName;
+    std::thread([cfgCopy = std::move(cfgCopy), urls = std::move(urls), label = std::move(label)]() {
+        ensureDirectory(cfgCopy.downloadDir + "/covers");
+        size_t fetched = 0;
+        size_t skipped = 0;
+        for (const auto& url : urls) {
+            if (!internetConnected()) {
+                break;
+            }
+            const std::string dst = prefetchCoverDiskPath(cfgCopy, url);
+            if (fileExists(dst)) {
+                ++skipped;
+                continue;
+            }
+            std::string body;
+            std::string err;
+            if (fetchBinary(cfgCopy, url, body, err) && !body.empty()) {
+                if (writeFileAtomic(dst, body)) {
+                    ++fetched;
+                }
+            }
+        }
+        logLine("Cover backup cache done for " + label + ": fetched=" + std::to_string(fetched) +
+                " cached=" + std::to_string(skipped));
+        gCoverPrefetchRunning.store(false);
+    }).detach();
+}
+
+void savePlatformRomsCache(const Config& cfg, const std::string& pid, const std::string& slug,
+                           const std::string& name, const std::string& digest, const std::vector<Game>& games) {
+    if (cfg.downloadDir.empty() || pid.empty() || games.empty()) {
+        return;
+    }
+    ensureDirectory(libraryCacheDir(cfg));
+    std::ostringstream oss;
+    oss << "{\"slug\":\"" << jsonEscape(slug) << "\",\"name\":\"" << jsonEscape(name)
+        << "\",\"digest\":\"" << jsonEscape(digest) << "\",\"games\":[";
+    for (size_t i = 0; i < games.size(); ++i) {
+        const Game& g = games[i];
+        if (i) {
+            oss << ",";
+        }
+        oss << "{\"id\":\"" << jsonEscape(g.id) << "\",\"title\":\"" << jsonEscape(g.title)
+            << "\",\"platformId\":\"" << jsonEscape(g.platformId)
+            << "\",\"platformSlug\":\"" << jsonEscape(g.platformSlug)
+            << "\",\"fsName\":\"" << jsonEscape(g.fsName)
+            << "\",\"coverUrl\":\"" << jsonEscape(g.coverUrl)
+            << "\",\"region\":\"" << jsonEscape(g.region)
+            << "\",\"sizeBytes\":" << g.sizeBytes << ",\"genres\":[";
+        for (size_t gi = 0; gi < g.genres.size(); ++gi) {
+            if (gi) {
+                oss << ",";
+            }
+            oss << "\"" << jsonEscape(g.genres[gi]) << "\"";
+        }
+        oss << "]}";
+    }
+    oss << "]}";
+    writeFileAtomic(platformRomsCachePath(cfg, pid), oss.str());
+}
+
+bool loadPlatformRomsCache(const Config& cfg, const std::string& pid, CachedPlatformRoms& out) {
+    std::string raw;
+    if (cfg.downloadDir.empty() || pid.empty() || !readFileAll(platformRomsCachePath(cfg, pid), raw)) {
+        return false;
+    }
+    json::Document doc;
+    if (!doc.parse(raw) || !doc.root().isObject()) {
+        return false;
+    }
+    const json::Value root = doc.root();
+    const json::Value list = root["games"];
+    if (!list.isArray()) {
+        return false;
+    }
+    out = CachedPlatformRoms{};
+    out.slug = root["slug"].stringOr();
+    out.name = root["name"].stringOr();
+    out.identifierDigest = root["digest"].stringOr();
+    for (json::Value o : list.items()) {
+        if (!o.isObject()) {
+            continue;
+        }
+        Game g;
+        g.id = o["id"].text();
+        g.title = o["title"].stringOr();
+        g.platformId = o["platformId"].text();
+        g.platformSlug = o["platformSlug"].stringOr();
+        g.fsName = o["fsName"].stringOr();
+        g.coverUrl = o["coverUrl"].stringOr();
+        g.region = o["region"].stringOr();
+        g.sizeBytes = o["sizeBytes"].unsignedOr0();
+        if (o["genres"].isArray()) {
+            for (json::Value gv : o["genres"].items()) {
+                if (auto gs = gv.string(); gs && !gs->empty()) {
+                    g.genres.push_back(*gs);
+                }
+            }
+        }
+        if (!g.id.empty()) {
+            out.games.push_back(std::move(g));
+        }
+    }
+    return !out.games.empty();
+}
 
 void submitRomFetch(App& app, RomFetchRequest req, const char* busyWhat, bool startNewGeneration) {
     req.config = app.session.snapshot();
@@ -197,6 +461,24 @@ void applyFetchError(App& app, const RomFetchResult& done, AppliedRomFetch& appl
         logWarn("Background ROM page fetch failed offset=" + std::to_string(done.offset) + ": " + done.error);
         return;
     }
+    CachedPlatformRoms disk;
+    if (loadPlatformRomsCache(app.config, done.req.pid, disk)) {
+        logWarn("Offline fallback: loaded " + std::to_string(disk.games.size()) +
+                " cached ROMs for platform id=" + done.req.pid);
+        stashCurrentPlatform(app, done.req.pid);
+        status.romsAll = std::move(disk.games);
+        status.romsAllRevision++;
+        rebuildVisibleRoms(app, true);
+        status.currentPlatformId = done.req.pid;
+        status.currentPlatformSlug = disk.slug.empty() ? done.req.slug : disk.slug;
+        status.currentPlatformName = disk.name.empty() ? done.req.name : disk.name;
+        status.currentView = Status::View::ROMS;
+        app.browser.currentIdentifierDigest = disk.identifierDigest;
+        app.browser.currentFetchedAtMs = SDL_GetTicks();
+        applied.shown = true;
+        applied.count = status.romsAll.size();
+        return;
+    }
     applied.failed = true;
     applied.error = done.error;
     status.currentView = Status::View::ERROR;
@@ -235,6 +517,9 @@ void applyFirstPage(App& app, RomFetchResult& done, AppliedRomFetch& applied) {
             pageRequest(done.req.pid, done.req.slug, done.req.name, browser.nextPageOffset, browser.nextPageLimit);
     } else {
         clearNetBusy(status);
+        savePlatformRomsCache(app.config, status.currentPlatformId, status.currentPlatformSlug,
+                              status.currentPlatformName, browser.currentIdentifierDigest, status.romsAll);
+        startCoverPrefetchForPlatform(app.config, status.romsAll, status.currentPlatformName);
     }
     applied.shown = true;
 }
@@ -263,6 +548,9 @@ void applyNextPage(App& app, RomFetchResult& done, AppliedRomFetch& applied) {
         setNetBusy(status, "Loading remaining ROMs...", SDL_GetTicks());
     } else {
         clearNetBusy(status);
+        savePlatformRomsCache(app.config, status.currentPlatformId, status.currentPlatformSlug,
+                              status.currentPlatformName, browser.currentIdentifierDigest, status.romsAll);
+        startCoverPrefetchForPlatform(app.config, status.romsAll, status.currentPlatformName);
     }
     applied.shown = true;
 }
@@ -303,7 +591,16 @@ void pollPlatformList(App& app) {
     clearNetBusy(status);
     if (result->ok) {
         logLine("Platforms loaded: " + std::to_string(result->platforms.size()));
+        savePlatformsCache(app.config, result->platforms);
         status.platforms = std::move(result->platforms);
+        status.selectedPlatformIndex = 0;
+        status.currentView = Status::View::PLATFORMS;
+        return;
+    }
+    std::vector<Platform> cachedPlatforms;
+    if (loadPlatformsCache(app.config, cachedPlatforms)) {
+        logWarn("Offline fallback: loaded " + std::to_string(cachedPlatforms.size()) + " cached platforms.");
+        status.platforms = std::move(cachedPlatforms);
         status.selectedPlatformIndex = 0;
         status.currentView = Status::View::PLATFORMS;
         return;

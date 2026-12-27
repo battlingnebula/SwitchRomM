@@ -2,6 +2,7 @@
 
 #include "romm/config.hpp"
 #include "romm/cover_loader.hpp"
+#include "romm/models.hpp"
 
 #include <SDL2/SDL.h>
 #include <cstddef>
@@ -10,8 +11,15 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace romm::ui {
+
+// Toggle a full-platform background cover sync (safe to call from input_router.cpp).
+// Runs sequentially on the existing CoverLoader worker thread—no extra threads spawned.
+void toggleCoverSync(const std::vector<Game>& games, const Config& config);
+bool isCoverSyncActive();
+void getCoverSyncProgress(size_t& done, size_t& total);
 
 // Bounded LRU cover texture cache for both the NSO-style grid and DETAIL view.
 // Covers are fetched and decoded off the UI thread by CoverLoader and queued sequentially.
@@ -50,6 +58,7 @@ private:
     };
 
     void evictIfNeeded();
+    void applyPendingSyncToggle();
     void dispatchNext();
 
     CoverLoader loader_;
@@ -57,7 +66,9 @@ private:
     mutable uint64_t useCounter_{0};
     std::deque<CoverJob> pending_;
     std::unordered_set<std::string> pendingUrls_;
+    std::deque<CoverJob> syncQueue_;
     std::string inFlightUrl_;
+    bool inFlightIsSync_{false};
     std::unordered_set<std::string> failedUrls_;
 };
 

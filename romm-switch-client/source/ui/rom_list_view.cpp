@@ -37,7 +37,52 @@ struct IconEntry {
 };
 
 std::unordered_map<std::string, IconEntry> gPlatformIcons;
+IconEntry gPinIcon;
 SDL_Renderer* gIconRenderer = nullptr;
+
+const IconEntry& loadPinIcon(SDL_Renderer* renderer, const Config& config) {
+    if (renderer != gIconRenderer) {
+        if (gPinIcon.texture) {
+            SDL_DestroyTexture(gPinIcon.texture);
+        }
+        gPinIcon = IconEntry{};
+    }
+    if (gPinIcon.tried) {
+        return gPinIcon;
+    }
+    gPinIcon.tried = true;
+    const std::string path = config.downloadDir + "/icons/pin.png";
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) {
+        return gPinIcon;
+    }
+    const std::streamsize size = in.tellg();
+    if (size <= 0 || size > 4 * 1024 * 1024) {
+        return gPinIcon;
+    }
+    std::vector<unsigned char> fileBytes(static_cast<size_t>(size));
+    in.seekg(0, std::ios::beg);
+    if (!in.read(reinterpret_cast<char*>(fileBytes.data()), size)) {
+        return gPinIcon;
+    }
+    int w = 0, h = 0, ch = 0;
+    unsigned char* pixels =
+        stbi_load_from_memory(fileBytes.data(), static_cast<int>(fileBytes.size()), &w, &h, &ch, 4);
+    if (!pixels) {
+        return gPinIcon;
+    }
+    SDL_Texture* tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    if (tex && SDL_UpdateTexture(tex, nullptr, pixels, w * 4) == 0) {
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        gPinIcon.texture = tex;
+        gPinIcon.w = w;
+        gPinIcon.h = h;
+    } else if (tex) {
+        SDL_DestroyTexture(tex);
+    }
+    stbi_image_free(pixels);
+    return gPinIcon;
+}
 
 const char* stateLabel(const std::optional<QueueState>& state) {
     if (!state) {
@@ -208,7 +253,7 @@ void drawPlatformRail(const FrameContext& frame, int selectedPlatform) {
 
     drawText(renderer, kRailX + 12, kRailY + 10, "CONSOLES", kHintColor);
     const auto& platforms = frame.snap.platforms;
-    const int maxRows = (kRailH - 46) / kRailRowH;
+    const int maxRows = (kRailH - 46 - 48) / kRailRowH;
     int y = kRailY + 42;
     for (int i = 0; i < static_cast<int>(platforms.size()) && i < maxRows; ++i) {
         const Platform& plat = platforms[static_cast<size_t>(i)];
@@ -237,6 +282,20 @@ void drawPlatformRail(const FrameContext& frame, int selectedPlatform) {
         drawText(renderer, textX, item.y + 8, fitText(shortPlatformName(plat), maxTextW), kWhite);
         y += kRailRowH;
     }
+
+    // Bottom-of-rail toggleable SYNC button
+    const SDL_Rect syncBtn{kRailX + 8, kRailY + kRailH - 46, kRailW - 16, 38};
+    const bool syncing = isCoverSyncActive();
+    fillRect(renderer, syncBtn, syncing ? SDL_Color{42, 168, 96, 255} : kRailItem);
+    drawBorder(renderer, syncBtn, syncing ? SDL_Color{120, 240, 170, 255} : kAccentBorder, 2);
+    std::string syncLabel = "SYNC";
+    if (syncing) {
+        size_t done = 0;
+        size_t total = 0;
+        getCoverSyncProgress(done, total);
+        syncLabel = std::to_string(done) + "/" + std::to_string(total);
+    }
+    drawText(renderer, syncBtn.x + (syncBtn.w - textWidth(syncLabel)) / 2, syncBtn.y + 9, syncLabel, kWhite);
 }
 
 void drawLetterStrip(const FrameContext& frame) {
@@ -379,6 +438,18 @@ void drawRomListView(const FrameContext& frame, ViewChrome& chrome) {
 
         fillRect(renderer, tile, isSelected ? SDL_Color{68, 40, 122, 255} : SDL_Color{28, 20, 50, 230});
         drawTileCover(frame, game, coverRect);
+        if (isGamePinned(game.id, frame.config)) {
+            const IconEntry& pin = loadPinIcon(renderer, frame.config);
+            if (pin.texture) {
+                const SDL_Rect pinBox{coverRect.x + coverRect.w - 32, coverRect.y + 6, 26, 26};
+                const SDL_Rect dst = fitAspect(pin.w, pin.h, pinBox);
+                SDL_RenderCopy(renderer, pin.texture, nullptr, &dst);
+            } else {
+                const SDL_Rect pinPill{coverRect.x + coverRect.w - 84, coverRect.y + 6, 78, 22};
+                fillRect(renderer, pinPill, SDL_Color{245, 200, 76, 255});
+                drawText(renderer, pinPill.x + 8, pinPill.y + 2, "PINNED", SDL_Color{18, 14, 10, 255});
+            }
+        }
         drawStatusPill(renderer, coverRect, displayedState(game, frame));
         drawText(renderer, tile.x + 8, coverRect.y + coverRect.h + 4, fitText(game.title, tile.w - 16), kWhite);
 
@@ -387,6 +458,14 @@ void drawRomListView(const FrameContext& frame, ViewChrome& chrome) {
         } else {
             drawBorder(renderer, tile, SDL_Color{78, 54, 128, 155}, 1);
         }
+    }
+
+    if (const std::string notice = getPinNotice(); !notice.empty()) {
+        const int toastW = textWidth(notice) + 36;
+        const SDL_Rect toast{(kScreenWidth - toastW) / 2, kScreenHeight - kFooterHeight - 52, toastW, 36};
+        fillRect(renderer, toast, SDL_Color{28, 20, 48, 245});
+        drawBorder(renderer, toast, SDL_Color{245, 200, 76, 255}, 2);
+        drawText(renderer, toast.x + 18, toast.y + 8, notice, SDL_Color{245, 200, 76, 255});
     }
 }
 

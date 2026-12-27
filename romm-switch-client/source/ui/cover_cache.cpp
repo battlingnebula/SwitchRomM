@@ -17,6 +17,13 @@ namespace {
 
 constexpr int kBytesPerPixel = 4; // CoverLoader decodes to RGBA
 
+bool gSyncToggleRequested = false;
+bool gSyncActive = false;
+size_t gSyncDone = 0;
+size_t gSyncTotal = 0;
+std::vector<Game> gSyncGames;
+Config gSyncConfig;
+
 std::string coverDiskPath(const Config& cfg, const std::string& url) {
     uint64_t hash = 1469598103934665603ULL; // FNV-1a 64-bit
     for (unsigned char c : url) {
@@ -78,6 +85,29 @@ bool fetchCoverData(const std::string& url, const Config& cfg, std::vector<unsig
 
 } // namespace
 
+void toggleCoverSync(const std::vector<Game>& games, const Config& config) {
+    if (gSyncActive) {
+        gSyncToggleRequested = true;
+        gSyncGames.clear();
+        return;
+    }
+    if (games.empty()) {
+        return;
+    }
+    gSyncGames = games;
+    gSyncConfig = config;
+    gSyncToggleRequested = true;
+}
+
+bool isCoverSyncActive() {
+    return gSyncActive;
+}
+
+void getCoverSyncProgress(size_t& done, size_t& total) {
+    done = gSyncDone;
+    total = gSyncTotal;
+}
+
 void CoverCache::start() {
     loader_.start(fetchCoverData);
 }
@@ -85,7 +115,11 @@ void CoverCache::start() {
 void CoverCache::stop() {
     pending_.clear();
     pendingUrls_.clear();
+    syncQueue_.clear();
     inFlightUrl_.clear();
+    inFlightIsSync_ = false;
+    gSyncActive = false;
+    gSyncToggleRequested = false;
     loader_.stop();
 }
 
@@ -104,21 +138,80 @@ void CoverCache::evictIfNeeded() {
     }
 }
 
-void CoverCache::dispatchNext() {
-    if (!inFlightUrl_.empty() || pending_.empty()) {
+void CoverCache::applyPendingSyncToggle() {
+    if (!gSyncToggleRequested) {
         return;
     }
-    CoverJob job = std::move(pending_.front());
-    pending_.pop_front();
-    pendingUrls_.erase(job.url);
-    inFlightUrl_ = job.url;
-    loader_.request(std::move(job), "");
+    gSyncToggleRequested = false;
+    if (gSyncActive) {
+        syncQueue_.clear();
+        gSyncActive = false;
+        logLine("Cover sync stopped by user at " + std::to_string(gSyncDone) + "/" + std::to_string(gSyncTotal));
+        return;
+    }
+    syncQueue_.clear();
+    gSyncDone = 0;
+    gSyncTotal = 0;
+    for (const auto& g : gSyncGames) {
+        if (g.coverUrl.empty()) {
+            continue;
+        }
+        ++gSyncTotal;
+        const std::string path = coverDiskPath(gSyncConfig, g.coverUrl);
+        if (fileExists(path)) {
+            ++gSyncDone;
+            continue;
+        }
+        syncQueue_.push_back(CoverJob{g.coverUrl, g.title, gSyncConfig});
+    }
+    gSyncGames.clear();
+    gSyncActive = !syncQueue_.empty();
+    logLine("Cover sync queued: " + std::to_string(syncQueue_.size()) + " missing of " + std::to_string(gSyncTotal));
+}
+
+void CoverCache::dispatchNext() {
+    if (!inFlightUrl_.empty()) {
+        return;
+    }
+    if (!pending_.empty()) {
+        CoverJob job = std::move(pending_.front());
+        pending_.pop_front();
+        pendingUrls_.erase(job.url);
+        inFlightUrl_ = job.url;
+        inFlightIsSync_ = false;
+        loader_.request(std::move(job), "");
+        return;
+    }
+    while (!syncQueue_.empty()) {
+        CoverJob job = std::move(syncQueue_.front());
+        syncQueue_.pop_front();
+        if (fileExists(coverDiskPath(gSyncConfig, job.url))) {
+            ++gSyncDone;
+            continue;
+        }
+        inFlightUrl_ = job.url;
+        inFlightIsSync_ = true;
+        loader_.request(std::move(job), "");
+        return;
+    }
+    if (gSyncActive) {
+        gSyncActive = false;
+        logLine("Cover sync complete: " + std::to_string(gSyncDone) + "/" + std::to_string(gSyncTotal));
+    }
 }
 
 void CoverCache::uploadFinishedCover(SDL_Renderer* renderer) {
+    applyPendingSyncToggle();
     if (auto result = loader_.poll()) {
+        const bool wasSync = inFlightIsSync_;
         if (result->url == inFlightUrl_) {
             inFlightUrl_.clear();
+            inFlightIsSync_ = false;
+        }
+        if (wasSync) {
+            ++gSyncDone;
+            dispatchNext();
+            return; // already saved to disk cache; skip uploading off-screen textures to RAM
         }
         if (!renderer) {
             return;

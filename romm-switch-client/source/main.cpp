@@ -8,8 +8,10 @@
 #include "romm/app/account_flow.hpp"
 #include "romm/app/input_router.hpp"
 #include "romm/app/startup.hpp"
+#include "romm/logger.hpp"
 #include "romm/ui/render.hpp"
 
+#include <SDL2/SDL_mixer.h>
 #include <switch.h>
 
 namespace {
@@ -31,9 +33,42 @@ int main(int argc, char** argv) {
     romm::startBackgroundWorkers(app);
 
     romm::SdlVideo video;
+    Mix_Music* bgm = nullptr;
+    bool audioOpen = false;
     if (romm::openSdlVideo(video)) {
         app.render.covers.start();
         romm::loadConfiguration(app);
+
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+            romm::logWarn(std::string("BGM: SDL_InitSubSystem(AUDIO) failed: ") + SDL_GetError());
+        } else if (Mix_OpenAudio(48000, MIX_DEFAULT_FORMAT, 2, 2048) != 0) {
+            romm::logWarn(std::string("BGM: Mix_OpenAudio failed: ") + Mix_GetError());
+        } else {
+            audioOpen = true;
+            const int initted = Mix_Init(MIX_INIT_MP3);
+            if ((initted & MIX_INIT_MP3) == 0) {
+                romm::logWarn(std::string("BGM: Mix_Init(MP3) warning: ") + Mix_GetError());
+            }
+            const std::string candidates[] = {
+                app.config.downloadDir + "/music/theme.mp3",
+                app.config.downloadDir + "/music/wiishop.mp3",
+            };
+            for (const auto& bgmPath : candidates) {
+                bgm = Mix_LoadMUS(bgmPath.c_str());
+                if (bgm) {
+                    Mix_VolumeMusic(96);
+                    if (Mix_PlayMusic(bgm, -1) == 0) {
+                        romm::logLine("BGM: playing " + bgmPath);
+                    } else {
+                        romm::logWarn(std::string("BGM: Mix_PlayMusic failed: ") + Mix_GetError());
+                    }
+                    break;
+                }
+            }
+            if (!bgm) {
+                romm::logWarn(std::string("BGM: could not load theme.mp3 or wiishop.mp3: ") + Mix_GetError());
+            }
+        }
 
         app.lastInputMs = millisecondsSinceBoot(); // the idle timer starts at launch
         // Each frame: apply finished background work, handle input, draw.
@@ -57,6 +92,15 @@ int main(int argc, char** argv) {
     if (app.keepingAwake) {
         romm::setKeepAwake(false);
     }
+    if (bgm) {
+        Mix_HaltMusic();
+        Mix_FreeMusic(bgm);
+        bgm = nullptr;
+    }
+    if (audioOpen) {
+        Mix_CloseAudio();
+        Mix_Quit();
+    }
     app.render.covers.releaseTexture(); // before the renderer that owns it goes away
     romm::closeSdlVideo(video);
     if (romfsMounted) {
@@ -64,7 +108,7 @@ int main(int argc, char** argv) {
     }
     app.render.covers.stop();
     if (!app.pendingLaunchCore.empty() && !app.pendingLaunchRom.empty()) {
-        const std::string args = "\"" + app.pendingLaunchCore + "\" \"" + app.pendingLaunchRom + "\"";
+        const std::string args = """ + app.pendingLaunchCore + "" "" + app.pendingLaunchRom + """;
         envSetNextLoad(app.pendingLaunchCore.c_str(), args.c_str());
     }
     romm::stopSystemServices();

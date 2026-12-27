@@ -239,6 +239,37 @@ bool parseGamesPayload(const std::string& body, const std::string& platformId, c
             g.platformSlug = platform["slug"].stringOr();
         }
         readCoverUrl(o, serverUrl, g.coverUrl);
+        // Optional region/genres metadata for filtering.
+        if (auto region = o["region"].string(); region && !region->empty()) {
+            g.region = *region;
+        } else if (o["regions"].isArray()) {
+            for (json::Value r : o["regions"].items()) {
+                if (auto rs = r.string(); rs && !rs->empty()) {
+                    g.region = *rs;
+                    break;
+                }
+            }
+        }
+        if (g.region.empty()) {
+            const std::string& ref = !g.fsName.empty() ? g.fsName : g.title;
+            if (ref.find("(USA") != std::string::npos) {
+                g.region = "USA";
+            } else if (ref.find("(Europe") != std::string::npos) {
+                g.region = "Europe";
+            } else if (ref.find("(Japan") != std::string::npos) {
+                g.region = "Japan";
+            } else if (ref.find("(World") != std::string::npos) {
+                g.region = "World";
+            }
+        }
+        const json::Value genresNode = o["genres"].isArray() ? o["genres"] : o["metadatum"]["genres"];
+        if (genresNode.isArray()) {
+            for (json::Value gv : genresNode.items()) {
+                if (auto gs = gv.string(); gs && !gs->empty()) {
+                    g.genres.push_back(*gs);
+                }
+            }
+        }
         // If the list API doesn't include per-ROM platform metadata, fall back to the selected platform.
         if (g.platformId.empty()) {
             g.platformId = platformId;

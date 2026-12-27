@@ -3,7 +3,10 @@
 #include "romm/app/account_flow.hpp"
 #include "romm/app/app.hpp"
 #include "romm/logger.hpp"
+#include "romm/ui/cover_cache.hpp"
+#include "romm/filesystem.hpp"
 #include "romm/ui/views.hpp"
+#include "romm/util.hpp"
 
 #include <algorithm>
 
@@ -389,6 +392,16 @@ void handleRomGridTouchUp(App& app, float xNorm, float yNorm) {
         return;
     }
 
+    // Bottom-of-rail SYNC button tap
+    const int syncX = ui::kRailX + 8;
+    const int syncY = ui::kRailY + ui::kRailH - 46;
+    const int syncW = ui::kRailW - 16;
+    const int syncH = 38;
+    if (x >= syncX && x <= syncX + syncW && y >= syncY && y <= syncY + syncH) {
+        ui::toggleCoverSync(app.status.romsAll, app.config);
+        return;
+    }
+
     // Letter strip tap: '*', '#', 'A'..'Z'
     if (y >= ui::kLetterBarY && y <= ui::kLetterBarY + ui::kLetterBarH &&
         x >= ui::kLetterBarX && x < ui::kLetterBarX + ui::kLetterCount * ui::kLetterCellW) {
@@ -427,9 +440,87 @@ void handleRomGridTouchUp(App& app, float xNorm, float yNorm) {
 }
 } // namespace
 
+namespace {
+std::string retroArchCoreForSlug(const std::string& slugRaw) {
+    const std::string s = util::toLowerAscii(slugRaw);
+    if (s == "snes") return "sdmc:/retroarch/cores/snes9x_libretro_libnx.nro";
+    if (s == "gb" || s == "gbc" || s == "gba") return "sdmc:/retroarch/cores/mgba_libretro_libnx.nro";
+    if (s == "genesis" || s == "megadrive" || s == "gamegear" || s == "mastersystem" || s == "segacd") {
+        return "sdmc:/retroarch/cores/genesis_plus_gx_libretro_libnx.nro";
+    }
+    if (s == "nes") return "sdmc:/retroarch/cores/fceumm_libretro_libnx.nro";
+    return {};
+}
+
+void handleHomeTouchUp(App& app, float xNorm, float yNorm) {
+    const int x = static_cast<int>(xNorm * ui::kScreenWidth);
+    const int y = static_cast<int>(yNorm * ui::kScreenHeight);
+
+    const int platIdx = ui::hitTestPlatformCard(x, y, app.status.platforms.size(), app.status.selectedPlatformIndex);
+    if (platIdx >= 0) {
+        app.status.selectedPlatformIndex = platIdx;
+        openSelectedPlatform(app);
+        return;
+    }
+
+    const int pinIdx = ui::hitTestPinnedTile(x, y, app.config);
+    if (pinIdx >= 0) {
+        const auto& pinned = ui::getPinnedGames(app.config);
+        if (static_cast<size_t>(pinIdx) < pinned.size()) {
+            const Game& g = pinned[static_cast<size_t>(pinIdx)];
+            const std::string romPath = findInstalledRomPath(g, app.config);
+            const std::string corePath = retroArchCoreForSlug(g.platformSlug);
+            if (!romPath.empty() && !corePath.empty()) {
+                app.pendingLaunchCore = corePath;
+                app.pendingLaunchRom = romPath;
+                app.running = false;
+            }
+        }
+        return;
+    }
+
+    const int pill = ui::hitTestHomePill(x, y);
+    if (pill == 0) {
+        app.status.prevQueueView = Status::View::PLATFORMS;
+        app.status.currentView = Status::View::QUEUE;
+        app.viewChangedThisFrame = true;
+    } else if (pill == 1) {
+        app.status.currentView = Status::View::ACCOUNT;
+        app.viewChangedThisFrame = true;
+    } else if (pill == 2) {
+        app.status.prevDiagnosticsView = Status::View::PLATFORMS;
+        app.status.currentView = Status::View::DIAGNOSTICS;
+        app.viewChangedThisFrame = true;
+    } else if (pill == 3) {
+        app.status.prevUpdaterView = Status::View::PLATFORMS;
+        app.status.currentView = Status::View::UPDATER;
+        app.viewChangedThisFrame = true;
+    } else if (pill == 4) {
+        ui::toggleBgmMute();
+    }
+}
+} // namespace
+
 void handlePendingInput(App& app) {
     SDL_Event event;
     while (!app.viewChangedThisFrame && SDL_PollEvent(&event)) {
+        if (event.type == SDL_CONTROLLERBUTTONDOWN &&
+            event.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK &&
+            (app.status.currentView == Status::View::ROMS || app.status.currentView == Status::View::DETAIL)) {
+            if (!app.status.roms.empty()) {
+                const int sel = std::max(0, std::min(static_cast<int>(app.status.roms.size()) - 1,
+                                                     app.status.selectedRomIndex));
+                ui::togglePinGame(app.status.roms[static_cast<size_t>(sel)], app.config);
+            }
+            continue;
+        }
+        if (app.status.currentView == Status::View::PLATFORMS) {
+            if (event.type == SDL_FINGERUP) {
+                app.lastInputMs = app.nowMs;
+                handleHomeTouchUp(app, event.tfinger.x, event.tfinger.y);
+                continue;
+            }
+        }
         if (app.status.currentView == Status::View::ROMS) {
             if (event.type == SDL_FINGERDOWN) {
                 sTouchDownX = event.tfinger.x;

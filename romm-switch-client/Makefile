@@ -54,7 +54,7 @@ ASFLAGS     := -g $(ARCH)
 
 LDFLAGS     := -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-LIBS        := -lSDL2_ttf -lfreetype -lharfbuzz -lfreetype -lbz2 -lpng16 -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx \
+LIBS        := -lSDL2_mixer -lmpg123 -lvorbisidec -logg -lopusfile -lopus -lFLAC -lmodplug -lSDL2_ttf -lfreetype -lharfbuzz -lfreetype -lbz2 -lpng16 -lSDL2 -lEGL -lglapi -ldrm_nouveau -lnx \
                $(CURL_LIBS)
 
 LIBDIRS     := $(PORTLIBS) $(LIBNX)
