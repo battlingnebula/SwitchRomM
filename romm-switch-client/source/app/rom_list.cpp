@@ -148,6 +148,20 @@ void rebuildVisibleRoms(App& app, bool resetSelection) {
             (i >= index.normalizedTitles.size() || index.normalizedTitles[i].find(search) == std::string::npos)) {
             continue;
         }
+        if (status.romLetterFilter != 0 && i < index.normalizedTitles.size() && !index.normalizedTitles[i].empty()) {
+            const char first = index.normalizedTitles[i][0];
+            const bool isAlpha = (first >= 'a' && first <= 'z');
+            if (status.romLetterFilter == '#') {
+                if (isAlpha) {
+                    continue;
+                }
+            } else {
+                const char target = static_cast<char>(status.romLetterFilter - 'A' + 'a');
+                if (first != target) {
+                    continue;
+                }
+            }
+        }
         if (matchesFilter(source[i])) {
             shown.push_back(i);
         }

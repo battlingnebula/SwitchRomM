@@ -29,29 +29,30 @@ struct ViewPalette {
 };
 
 ViewPalette paletteFor(Status::View view, bool burnInMode) {
+    // RomM Purple theme.
     switch (view) {
         case Status::View::PLATFORMS:
-            return {{6, 46, 112, 255}, {38, 108, 200, 255}};
+            return {{22, 14, 40, 255}, {102, 56, 182, 255}};
         case Status::View::ROMS:
-            return {{0, 70, 96, 255}, {20, 142, 186, 255}};
+            return {{16, 11, 32, 255}, {114, 62, 198, 255}};
         case Status::View::DETAIL:
-            return {{12, 26, 72, 255}, {54, 110, 210, 255}};
+            return {{20, 13, 38, 255}, {102, 56, 182, 255}};
         case Status::View::QUEUE:
-            return {{52, 26, 88, 255}, {120, 72, 180, 255}};
+            return {{30, 16, 48, 255}, {128, 60, 190, 255}};
         case Status::View::DOWNLOADING:
             if (burnInMode) {
                 return {{0, 0, 0, 255}, {0, 0, 0, 255}, {0, 0, 0, 255}};
             }
-            return {{90, 60, 0, 255}, {140, 100, 20, 255}};
+            return {{54, 32, 12, 255}, {146, 86, 24, 255}};
         case Status::View::ERROR:
-            return {{90, 0, 0, 255}, {150, 20, 20, 255}};
+            return {{68, 10, 18, 255}, {162, 26, 40, 255}};
         case Status::View::ACCOUNT:
         case Status::View::DIAGNOSTICS:
-            return {{30, 70, 40, 255}, {40, 120, 70, 255}};
+            return {{20, 18, 40, 255}, {84, 54, 152, 255}};
         case Status::View::UPDATER:
-            return {{16, 20, 70, 255}, {50, 70, 170, 255}};
+            return {{18, 16, 44, 255}, {92, 62, 178, 255}};
     }
-    return {{0, 0, 0, 255}, {40, 80, 140, 255}};
+    return {{16, 11, 32, 255}, {102, 56, 182, 255}};
 }
 
 // Index of the first list row to draw so that the selected row stays on screen.
@@ -62,9 +63,14 @@ size_t firstVisibleRow(size_t count, int selected, size_t rows) {
 
 void copyVisibleRomRows(const Status& status, ScreenSnapshot& snap) {
     if (snap.view == Status::View::ROMS) {
-        const size_t rows = std::min(status.roms.size(), kMaxListRows);
-        snap.romsStart = firstVisibleRow(status.roms.size(), status.selectedRomIndex, kMaxListRows);
-        snap.romsVisible.assign(status.roms.begin() + snap.romsStart, status.roms.begin() + snap.romsStart + rows);
+        const size_t total = status.roms.size();
+        const int sel = clampSelection(status.selectedRomIndex, total);
+        const size_t selectedRow = static_cast<size_t>(sel) / kGridCols;
+        const size_t startRow = (selectedRow >= kGridRows) ? selectedRow - kGridRows + 1 : 0;
+        snap.romsStart = startRow * kGridCols;
+        const size_t remaining = (snap.romsStart < total) ? total - snap.romsStart : 0;
+        const size_t count = std::min(remaining, kMaxGridItems);
+        snap.romsVisible.assign(status.roms.begin() + snap.romsStart, status.roms.begin() + snap.romsStart + count);
     } else if (snap.view == Status::View::DETAIL && !status.roms.empty()) {
         const int sel = clampSelection(status.selectedRomIndex, status.roms.size());
         snap.romsStart = static_cast<size_t>(sel);
@@ -101,6 +107,7 @@ ScreenSnapshot captureSnapshot(const Status& status) {
     snap.romSearchQuery = status.romSearchQuery;
     snap.romFilter = status.romFilter;
     snap.romSort = status.romSort;
+    snap.romLetterFilter = status.romLetterFilter;
     snap.appletMode = status.appletMode;
     snap.netBusy = status.netBusy;
     snap.netBusySinceMs = status.netBusySinceMs;

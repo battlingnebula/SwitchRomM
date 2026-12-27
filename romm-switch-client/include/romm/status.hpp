@@ -40,6 +40,7 @@ struct Status {
     std::string romSearchQuery;
     RomFilter romFilter{RomFilter::All};
     RomSort romSort{RomSort::TitleAsc};
+    char romLetterFilter{0}; // 0 = All, '#' = non-letter, 'A'-'Z' = starting letter
     uint64_t romListOptionsRevision{0};
     PlatformPrefs platformPrefs;
 

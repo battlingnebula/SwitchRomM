@@ -3,6 +3,7 @@
 #include "romm/app/account_flow.hpp"
 #include "romm/app/app.hpp"
 #include "romm/logger.hpp"
+#include "romm/ui/views.hpp"
 
 #include <algorithm>
 
@@ -33,6 +34,9 @@ void moveSelection(App& app, int delta) {
             status.selectedPlatformIndex = clampStep(status.selectedPlatformIndex, delta, status.platforms.size());
             break;
         case Status::View::ROMS:
+            status.selectedRomIndex =
+                clampStep(status.selectedRomIndex, delta * static_cast<int>(ui::kGridCols), status.roms.size());
+            break;
         case Status::View::DETAIL: // up/down on DETAIL steps through the ROM list
             status.selectedRomIndex = clampStep(status.selectedRomIndex, delta, status.roms.size());
             break;
@@ -114,9 +118,15 @@ bool onRomListAction(App& app, Action action) {
     Status& status = app.status;
     switch (action) {
         case Action::Left:
-            cycleRomFilter(app);
+            status.selectedRomIndex = clampStep(status.selectedRomIndex, -1, status.roms.size());
             return true;
         case Action::Right:
+            status.selectedRomIndex = clampStep(status.selectedRomIndex, 1, status.roms.size());
+            return true;
+        case Action::OpenUpdater: // L button inside ROM grid
+            cycleRomFilter(app);
+            return true;
+        case Action::OpenDiagnostics: // R button inside ROM grid
             cycleRomSort(app);
             return true;
         case Action::OpenSearch:
@@ -344,9 +354,104 @@ bool wakeFromIdleBurnIn(App& app) {
 
 } // namespace
 
+namespace {
+constexpr float kTouchRowStepPx = 80.0f;
+constexpr float kTouchTapSlopPx = 22.0f;
+
+float sTouchDownY = 0.0f;
+float sTouchDownX = 0.0f;
+float sTouchLastY = 0.0f;
+bool sTouchActive = false;
+bool sTouchDragged = false;
+
+void handleRomGridTouchMotion(App& app, float xNorm, float yNorm) {
+    const float totalDx = (xNorm - sTouchDownX) * ui::kScreenWidth;
+    const float totalDy = (yNorm - sTouchDownY) * ui::kScreenHeight;
+    if (!sTouchDragged && (std::abs(totalDx) > kTouchTapSlopPx || std::abs(totalDy) > kTouchTapSlopPx)) {
+        sTouchDragged = true;
+    }
+    const float stepDy = (yNorm - sTouchLastY) * ui::kScreenHeight;
+    if (std::abs(stepDy) >= kTouchRowStepPx) {
+        const int rows = static_cast<int>(std::abs(stepDy) / kTouchRowStepPx);
+        const int dir = (stepDy < 0.0f) ? 1 : -1;
+        moveSelection(app, dir * rows);
+        sTouchLastY += (stepDy < 0.0f ? -1.0f : 1.0f) * (rows * kTouchRowStepPx) / ui::kScreenHeight;
+    }
+}
+
+void handleRomGridTouchUp(App& app, float xNorm, float yNorm) {
+    const int x = static_cast<int>(xNorm * ui::kScreenWidth);
+    const int y = static_cast<int>(yNorm * ui::kScreenHeight);
+    const float dyPx = (yNorm - sTouchDownY) * ui::kScreenHeight;
+    const float dxPx = (xNorm - sTouchDownX) * ui::kScreenWidth;
+
+    if (sTouchDragged || std::abs(dyPx) > kTouchTapSlopPx || std::abs(dxPx) > kTouchTapSlopPx) {
+        return;
+    }
+
+    // Letter strip tap: '*', '#', 'A'..'Z'
+    if (y >= ui::kLetterBarY && y <= ui::kLetterBarY + ui::kLetterBarH &&
+        x >= ui::kLetterBarX && x < ui::kLetterBarX + ui::kLetterCount * ui::kLetterCellW) {
+        const int slot = (x - ui::kLetterBarX) / ui::kLetterCellW;
+        const char value = (slot == 0) ? 0 : (slot == 1) ? '#' : static_cast<char>('A' + (slot - 2));
+        app.status.romLetterFilter = value;
+        app.status.selectedRomIndex = 0;
+        app.status.romListOptionsRevision++;
+        app.viewChangedThisFrame = true;
+        return;
+    }
+
+    // Single tap on a grid tile opens DETAIL immediately.
+    const size_t total = app.status.roms.size();
+    if (total == 0) {
+        return;
+    }
+    const int sel = std::max(0, std::min(static_cast<int>(total) - 1, app.status.selectedRomIndex));
+    const size_t selectedRow = static_cast<size_t>(sel) / ui::kGridCols;
+    const size_t startRow = (selectedRow >= ui::kGridRows) ? selectedRow - ui::kGridRows + 1 : 0;
+    const size_t startIdx = startRow * ui::kGridCols;
+
+    for (size_t i = 0; i < ui::kMaxGridItems && (startIdx + i) < total; ++i) {
+        const int col = static_cast<int>(i % ui::kGridCols);
+        const int row = static_cast<int>(i / ui::kGridCols);
+        const int tx = ui::kGridX + col * (ui::kTileW + ui::kGridGapX);
+        const int ty = ui::kGridY + row * (ui::kTileH + ui::kGridGapY);
+        if (x >= tx && x <= tx + ui::kTileW && y >= ty && y <= ty + ui::kTileH) {
+            app.status.selectedRomIndex = static_cast<int>(startIdx + i);
+            app.status.currentView = Status::View::DETAIL;
+            app.render.traceNextFrames(kTraceFramesAfterNavigation);
+            app.viewChangedThisFrame = true;
+            return;
+        }
+    }
+}
+} // namespace
+
 void handlePendingInput(App& app) {
     SDL_Event event;
     while (!app.viewChangedThisFrame && SDL_PollEvent(&event)) {
+        if (app.status.currentView == Status::View::ROMS) {
+            if (event.type == SDL_FINGERDOWN) {
+                sTouchDownX = event.tfinger.x;
+                sTouchDownY = event.tfinger.y;
+                sTouchLastY = event.tfinger.y;
+                sTouchActive = true;
+                sTouchDragged = false;
+                app.lastInputMs = app.nowMs;
+                continue;
+            }
+            if (event.type == SDL_FINGERMOTION && sTouchActive) {
+                app.lastInputMs = app.nowMs;
+                handleRomGridTouchMotion(app, event.tfinger.x, event.tfinger.y);
+                continue;
+            }
+            if (event.type == SDL_FINGERUP && sTouchActive) {
+                sTouchActive = false;
+                app.lastInputMs = app.nowMs;
+                handleRomGridTouchUp(app, event.tfinger.x, event.tfinger.y);
+                continue;
+            }
+        }
         const Action action = translateEvent(event);
         if (action == Action::None) {
             continue;

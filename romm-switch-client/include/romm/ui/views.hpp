@@ -23,7 +23,27 @@ constexpr int kFooterHeight = 48;
 constexpr int kTextMargin = 32;      // left edge of header and footer text
 constexpr int kBarTextY = 14;        // header text baseline offset inside the header bar
 constexpr int kFooterTextInset = 36; // footer text sits this far above the bottom edge
-constexpr size_t kMaxListRows = 18;  // rows of the ROM and queue lists that fit between the bars
+constexpr size_t kMaxListRows = 18;  // rows of the queue list that fit between the bars
+constexpr size_t kGridCols = 4;
+constexpr size_t kGridRows = 3;
+constexpr size_t kMaxGridItems = kGridCols * kGridRows;
+
+// Shared ROM grid & letter-bar geometry (used by both drawing and touch hit-testing).
+constexpr int kRailX = 16;
+constexpr int kRailY = kHeaderHeight + 12;
+constexpr int kRailW = 190;
+constexpr int kRailH = kScreenHeight - kHeaderHeight - kFooterHeight - 24;
+constexpr int kGridX = kRailX + kRailW + 20;
+constexpr int kLetterBarX = kGridX;
+constexpr int kLetterBarY = kHeaderHeight + 8;
+constexpr int kLetterBarH = 28;
+constexpr int kLetterCount = 28; // '*' (All), '#', 'A'..'Z'
+constexpr int kLetterCellW = 36;
+constexpr int kGridY = kLetterBarY + kLetterBarH + 10;
+constexpr int kGridGapX = 18;
+constexpr int kGridGapY = 10;
+constexpr int kTileW = 244;
+constexpr int kTileH = 180;
 
 constexpr SDL_Color kWhite{255, 255, 255, 255};
 constexpr SDL_Color kHintColor{200, 220, 255, 255};
@@ -52,6 +72,7 @@ struct ScreenSnapshot {
     std::string romSearchQuery;
     RomFilter romFilter{RomFilter::All};
     RomSort romSort{RomSort::TitleAsc};
+    char romLetterFilter{0};
     bool appletMode{false};
     DownloadProgress download;
     uint64_t failedHistoryCount{0};
