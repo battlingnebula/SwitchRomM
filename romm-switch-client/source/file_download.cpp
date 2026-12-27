@@ -56,15 +56,21 @@ bool awaitConnection(DownloadReporter& reporter, std::atomic<bool>& stop) {
 class FileDownload {
 public:
     FileDownload(const DownloadBundle& bundle, const DownloadFileSpec& spec, DownloadReporter& reporter,
-                 const Config& cfg, std::atomic<bool>& stop)
-        : g_(fileAsGame(bundle, spec)), spec_(spec), reporter_(reporter), cfg_(cfg), stop_(stop) {}
+                 const Config& cfg, std::atomic<bool>& stop, bool flatSingleFile)
+        : g_(fileAsGame(bundle, spec)),
+          spec_(spec),
+          reporter_(reporter),
+          cfg_(cfg),
+          stop_(stop),
+          isFlatSingleFile_(flatSingleFile) {}
 
     const std::string& error() const { return err_; }
 
     bool run() {
         auth_ = authorizationForUrl(cfg_, g_.downloadUrl);
-        // Final outputs live under <downloadDir>/<platform>/<rom>/...
-        baseDir_ = romFinalDir(cfg_, g_);
+        // Single-file ROMs go flat into <romsRoot>/<platform>/<filename>; multi-file bundles
+        // keep their own <Title>_<romId> folder so tracks/discs stay grouped.
+        baseDir_ = isFlatSingleFile_ ? romPlatformDir(cfg_, g_) : romFinalDir(cfg_, g_);
         ensureDirectory(baseDir_);
         idSuffix_ = safePathComponent(!g_.id.empty() ? g_.id : g_.fileId);
         if (idSuffix_.size() > kTempIdChars) {
@@ -129,6 +135,9 @@ private:
 
     // Where the file goes inside the ROM's folder: the server's relative path, else its name.
     std::string outputRelativePath() const {
+        if (isFlatSingleFile_) {
+            return romFlatFileName(spec_.name, spec_.relativePath, spec_.fileId);
+        }
         const std::string rel = sanitizeRelativePath(!spec_.relativePath.empty() ? spec_.relativePath : spec_.name);
         // A name that sanitises to nothing (only dots or separators) still needs a file name.
         return !rel.empty() ? rel : "file_" + safePathComponent(spec_.fileId);
@@ -455,6 +464,7 @@ private:
     uint64_t partSize_{0};
     uint64_t haveBytes_{0};
     bool refreshedMetadata_{false};
+    bool isFlatSingleFile_{false};
     std::string err_;
 };
 
@@ -493,10 +503,11 @@ bool downloadBundle(const DownloadBundle& bundle, DownloadReporter& reporter, co
     romIdentity.platformSlug = bundle.platformSlug;
     // Until every file is finished the ROM must not look complete, even across restarts.
     markDownloadInProgress(cfg, romIdentity);
+    const bool flatSingleFile = (bundle.files.size() == 1);
     for (size_t i = 0; i < bundle.files.size(); ++i) {
         const DownloadFileSpec& spec = bundle.files[i];
         reporter.beginFile(i, bundle.files.size(), spec.sizeBytes);
-        FileDownload file(bundle, spec, reporter, cfg, stop);
+        FileDownload file(bundle, spec, reporter, cfg, stop, flatSingleFile);
         if (!file.run()) {
             error = file.error().empty() ? "Download failed" : file.error();
             return false;

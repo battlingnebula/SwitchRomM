@@ -2,6 +2,7 @@
 #include "romm/paths.hpp"
 #include "romm/logger.hpp"
 #include "romm/util.hpp"
+#include "romm/download_storage.hpp"
 #include <cstdio>
 #include <filesystem>
 #include <sys/statvfs.h>
@@ -57,7 +58,34 @@ static std::string platformComponent(const Game& g) {
     return safePathComponent(g.platformSlug.empty() ? "unknown" : g.platformSlug);
 }
 
+std::string romsRootDir(const Config& cfg) {
+    return !cfg.romsDir.empty() ? cfg.romsDir : cfg.downloadDir;
+}
+
+std::string romPlatformDir(const Config& cfg, const Game& g) {
+    return romsRootDir(cfg) + "/" + platformComponent(g);
+}
+
+std::string romFlatFileName(const std::string& name, const std::string& fallbackPath, const std::string& fileId) {
+    const std::string* candidates[] = {&name, &fallbackPath};
+    for (const std::string* candidate : candidates) {
+        if (candidate->empty()) {
+            continue;
+        }
+        const std::string sanitized = sanitizeRelativePath(*candidate);
+        const std::string base = std::filesystem::path(sanitized).filename().string();
+        if (!base.empty() && base != "." && base != "..") {
+            return base;
+        }
+    }
+    return "file_" + safePathComponent(fileId);
+}
+
 std::string romFinalDir(const Config& cfg, const Game& g) {
+    return romPlatformDir(cfg, g) + "/" + romFolderName(g);
+}
+
+std::string romLegacyFinalDir(const Config& cfg, const Game& g) {
     return cfg.downloadDir + "/" + platformComponent(g) + "/" + romFolderName(g);
 }
 
@@ -92,36 +120,72 @@ void clearDownloadInProgress(const Config& cfg, const Game& g) {
     }
 }
 
-bool isGameCompletedOnDisk(const Game& g, const Config& cfg) {
+std::string findInstalledRomPath(const Game& g, const Config& cfg) {
     std::error_code ec;
     // Anything left in the ROM's temp area (in-progress marker, partial parts, a failure
     // manifest) means the download is not finished, even if some files reached their folder.
     const std::filesystem::path romTemp = romTempDir(cfg, g);
     if (std::filesystem::exists(romTemp, ec) && !std::filesystem::is_empty(romTemp, ec)) {
-        return false;
+        return {};
     }
 
-    // Current layout: <downloadDir>/<platform>/<Title>_<romId>/... (or a single file of that name).
+    auto isPresent = [](const std::filesystem::path& p) {
+        std::error_code checkEc;
+        if (std::filesystem::is_regular_file(p, checkEc)) {
+            return true;
+        }
+        checkEc.clear();
+        return std::filesystem::is_directory(p, checkEc) && !std::filesystem::is_empty(p, checkEc) && !checkEc;
+    };
+
+    const std::filesystem::path platDir = romPlatformDir(cfg, g);
+    // Flat single-file layout: <romsRoot>/<platform>/<filename> (or split folder of the same name).
+    if (!g.fsName.empty()) {
+        const std::filesystem::path flat = platDir / romFlatFileName(g.fsName, "", g.fileId);
+        if (isPresent(flat)) {
+            return flat.string();
+        }
+    }
+    for (const auto& rf : g.files) {
+        const std::string cat = util::toLowerAscii(rf.category);
+        if ((!cat.empty() && cat != "game") || (rf.name.empty() && rf.path.empty())) {
+            continue;
+        }
+        const std::filesystem::path flat = platDir / romFlatFileName(rf.name, rf.path, rf.id);
+        if (isPresent(flat)) {
+            return flat.string();
+        }
+    }
+
+    // Multi-file bundle layout: <romsRoot>/<platform>/<Title>_<romId>/...
     const std::filesystem::path finalDir = romFinalDir(cfg, g);
-    if (std::filesystem::is_regular_file(finalDir, ec)) {
-        return true;
-    }
-    if (std::filesystem::is_directory(finalDir, ec) && !std::filesystem::is_empty(finalDir, ec)) {
-        return true;
+    if (isPresent(finalDir)) {
+        return finalDir.string();
     }
 
-    // Backward compatibility: flat layout under <downloadDir>/<platform>/ and <downloadDir>/.
+    // Legacy layout: <downloadDir>/<platform>/<Title>_<romId>/...
+    const std::filesystem::path legacyDir = romLegacyFinalDir(cfg, g);
+    if (legacyDir != finalDir && isPresent(legacyDir)) {
+        return legacyDir.string();
+    }
+
+    // Older flat layout under <downloadDir>/<platform>/ and <downloadDir>/.
     const std::string idSafe = safePathComponent(!g.id.empty() ? g.id : g.fileId);
     const std::string plat = platformComponent(g);
     for (const char* ext : {".xci", ".nsp"}) {
         for (const auto& p : {std::filesystem::path(cfg.downloadDir) / plat / (idSafe + ext),
                               std::filesystem::path(cfg.downloadDir) / (idSafe + ext)}) {
-            if (std::filesystem::is_regular_file(p, ec)) {
-                return true;
+            std::error_code fileEc;
+            if (std::filesystem::is_regular_file(p, fileEc)) {
+                return p.string();
             }
         }
     }
-    return false;
+    return {};
+}
+
+bool isGameCompletedOnDisk(const Game& g, const Config& cfg) {
+    return !findInstalledRomPath(g, cfg).empty();
 }
 
 int migrateAppData(const std::string& fromDir, const std::string& toDir, const std::string& oldestPrefsPath) {

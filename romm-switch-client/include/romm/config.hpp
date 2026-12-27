@@ -20,6 +20,8 @@ struct Config {
     std::string platform{""};
     // Destination directory on SD for downloads (platform/rom subfolders created automatically)
     std::string downloadDir{"sdmc:/romm_cache"};
+    // Destination directory on SD for flat ROM files (defaults to sdmc:/roms in loadConfig)
+    std::string romsDir;
     // HTTP timeout (seconds) for network calls
     int httpTimeoutSeconds{30};
     // FAT32-safe split flag

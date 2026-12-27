@@ -148,6 +148,7 @@ const char* const kEnvKeys[] = {"server_url",
                                 "password",
                                 "platform",
                                 "download_dir",
+                                "roms_dir",
                                 "http_timeout_seconds",
                                 "fat32_safe",
                                 "log_level",
@@ -185,6 +186,8 @@ static bool parseEnv(const std::string& path, Config& outCfg) {
             outCfg.platform = val;
         } else if (key == "download_dir") {
             outCfg.downloadDir = val;
+        } else if (key == "roms_dir") {
+            outCfg.romsDir = val;
         } else if (key == "http_timeout_seconds") {
             long secs = 0;
             if (!envSeconds(val, secs) || !setHttpTimeoutSeconds(secs, outCfg)) {
@@ -223,6 +226,7 @@ const LegacyKeys kLegacyKeys[] = {
     {"password", {"PASSWORD"}},
     {"platform", {"PLATFORM", "platform_id"}},
     {"download_dir", {"DOWNLOAD_DIR", "downloadDir", "download_path"}},
+    {"roms_dir", {"ROMS_DIR", "romsDir", "roms_path"}},
     {"http_timeout_seconds", {"HTTP_TIMEOUT_SECONDS", "httpTimeoutSeconds", "timeout_seconds"}},
     {"fat32_safe", {"FAT32_SAFE", "fat32Safe", "fat32_split"}},
     {"log_level", {"LOG_LEVEL", "logLevel"}},
@@ -306,6 +310,7 @@ static bool parseJsonObject(json::Value obj, Config& outCfg, std::string& outErr
     getStr("password", outCfg.password);
     getStr("platform", outCfg.platform);
     getStr("download_dir", outCfg.downloadDir);
+    getStr("roms_dir", outCfg.romsDir);
     if (auto timeout = configValue(obj, "http_timeout_seconds", fileSchema).integer()) {
         if (!setHttpTimeoutSeconds(static_cast<long>(*timeout), outCfg)) {
             logWarn("Ignoring invalid http_timeout_seconds (expected 1-3600)");
@@ -473,6 +478,10 @@ bool loadConfig(Config& outCfg, std::string& outError, ErrorInfo* outInfo, const
             *outInfo = classifyError(outError, ErrorCategory::Config);
         }
         return false;
+    }
+
+    if (outCfg.romsDir.empty()) {
+        outCfg.romsDir = "sdmc:/roms";
     }
 
     if (!hasSupportedHttpScheme(outCfg.serverUrl)) {
