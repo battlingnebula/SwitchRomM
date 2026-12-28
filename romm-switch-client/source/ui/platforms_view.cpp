@@ -9,6 +9,7 @@
 #include <SDL2/SDL_mixer.h>
 
 #include <algorithm>
+#include <filesystem>
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -63,6 +64,8 @@ std::vector<Game> gPinnedGames;
 std::string gPinnedDir;
 bool gPinnedLoaded = false;
 bool gBgmMuted = false;
+bool gHomeFocusFavorites = false;
+int gHomeSelectedPin = 0;
 std::string gPinNotice;
 Uint32 gPinNoticeUntilMs = 0;
 
@@ -269,6 +272,51 @@ const IconEntry& loadHomeIcon(SDL_Renderer* renderer, const Config& config, cons
     return entry;
 }
 
+struct RomCountCacheEntry {
+    uintmax_t fileSize{0};
+    size_t count{0};
+};
+std::unordered_map<std::string, RomCountCacheEntry> gRomCountCache;
+
+size_t effectivePlatformRomCount(const Config& config, const Platform& plat) {
+    if (plat.id.empty() || config.downloadDir.empty()) {
+        return plat.romCount;
+    }
+    const std::string path =
+        config.downloadDir + "/library_cache/platform_" + safePathComponent(plat.id) + ".json";
+    std::error_code ec;
+    const uintmax_t fsize = std::filesystem::file_size(path, ec);
+    if (ec || fsize == 0) {
+        return plat.romCount;
+    }
+    auto& entry = gRomCountCache[plat.id];
+    if (entry.fileSize == fsize && entry.count > 0) {
+        return entry.count;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return plat.romCount;
+    }
+    std::ostringstream oss;
+    oss << in.rdbuf();
+    json::Document doc;
+    if (!doc.parse(oss.str()) || !doc.root().isObject()) {
+        return plat.romCount;
+    }
+    const json::Value list = doc.root()["games"];
+    if (!list.isArray()) {
+        return plat.romCount;
+    }
+    size_t count = 0;
+    for (json::Value item : list.items()) {
+        (void)item;
+        ++count;
+    }
+    entry.fileSize = fsize;
+    entry.count = count;
+    return count;
+}
+
 void drawQuickPill(SDL_Renderer* renderer, int x, int y, int w, const std::string& label, bool highlight = false) {
     const SDL_Rect r{x, y, w, 34};
     fillRect(renderer, r, highlight ? kCardSelectedBg : kPillBg);
@@ -298,6 +346,12 @@ void togglePinGame(const Game& game, const Config& config) {
                            [&](const Game& g) { return g.id == game.id; });
     if (it != gPinnedGames.end()) {
         gPinnedGames.erase(it);
+        if (gPinnedGames.empty()) {
+            gHomeFocusFavorites = false;
+            gHomeSelectedPin = 0;
+        } else if (gHomeSelectedPin >= static_cast<int>(gPinnedGames.size())) {
+            gHomeSelectedPin = static_cast<int>(gPinnedGames.size()) - 1;
+        }
         savePinned(config);
         setPinNotice("Unpinned (" + std::to_string(gPinnedGames.size()) + "/5 used)");
         logLine("Unpinned favorite: " + game.title);
@@ -367,6 +421,34 @@ int hitTestPinnedTile(int x, int y, const Config& config) {
     return -1;
 }
 
+bool isHomeFocusOnFavorites() {
+    return gHomeFocusFavorites;
+}
+
+void setHomeFocusOnFavorites(bool onFavorites) {
+    gHomeFocusFavorites = onFavorites;
+}
+
+int getHomeSelectedPin() {
+    return gHomeSelectedPin;
+}
+
+void setHomeSelectedPin(int idx) {
+    gHomeSelectedPin = idx;
+}
+
+void moveHomeHorizontal(int delta, size_t platformCount, const Config& config) {
+    (void)platformCount;
+    ensurePinnedLoaded(config);
+    if (gHomeFocusFavorites && !gPinnedGames.empty()) {
+        const int n = static_cast<int>(gPinnedGames.size());
+        gHomeSelectedPin = (gHomeSelectedPin + delta) % n;
+        if (gHomeSelectedPin < 0) {
+            gHomeSelectedPin += n;
+        }
+    }
+}
+
 int hitTestHomePill(int x, int y) {
     const int pillsTotalW = kPillCount * kPillW + (kPillCount - 1) * kPillGap;
     int px = (kScreenWidth - pillsTotalW) / 2;
@@ -385,7 +467,7 @@ void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome) {
     const int selected = clampSelection(snap.selectedPlatformIndex, snap.platforms.size());
 
     chrome.header = "SwitchRomM  (" + std::to_string(snap.platforms.size()) + " systems)";
-    chrome.controls = "A/Tap=open  R3=pin game  Y=queue  -=account  R=diag  L=update  +=exit";
+    chrome.controls = "Left/Right=move  Down=favorites  A/Tap=open/play  R3=unpin  +=exit";
 
     if (snap.appletMode) {
         constexpr SDL_Color kNoticeColor{255, 215, 110, 255};
@@ -411,7 +493,7 @@ void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome) {
     for (size_t i = 0; i < visibleCount; ++i) {
         const size_t platIdx = startIdx + i;
         const Platform& plat = snap.platforms[platIdx];
-        const bool isSelected = (static_cast<int>(platIdx) == selected);
+        const bool isSelected = (!gHomeFocusFavorites && static_cast<int>(platIdx) == selected);
         const int pop = isSelected ? 8 : 0;
 
         const SDL_Rect card{
@@ -436,8 +518,9 @@ void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome) {
 
         const std::string label = shortSystemName(plat);
         drawText(renderer, card.x + (card.w - textWidth(label)) / 2, card.y + card.h - 54, label, kWhite);
-        if (plat.romCount > 0) {
-            const std::string countStr = std::to_string(plat.romCount) + " games";
+        const size_t shownCount = effectivePlatformRomCount(frame.config, plat);
+        if (shownCount > 0) {
+            const std::string countStr = std::to_string(shownCount) + " games";
             drawText(renderer, card.x + (card.w - textWidth(countStr)) / 2, card.y + card.h - 28, countStr,
                      kHintColor);
         }
@@ -484,7 +567,8 @@ void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome) {
             fillRect(renderer, SDL_Rect{cover.x + cover.w - 16, cover.y + 6, 10, 10},
                      installed ? kInstalledGreen : kPinGold);
             drawText(renderer, tile.x + 8, cover.y + cover.h + 4, fitText(g.title, tile.w - 16), kWhite);
-            drawBorder(renderer, tile, kCardBorder, 1);
+            const bool pinSelected = (gHomeFocusFavorites && static_cast<int>(i) == gHomeSelectedPin);
+            drawBorder(renderer, tile, pinSelected ? kPinGold : kCardBorder, pinSelected ? 3 : 1);
             mx += kMiniW + kMiniGap;
         }
     }
@@ -501,6 +585,14 @@ void drawPlatformsView(const FrameContext& frame, ViewChrome& chrome) {
     drawQuickPill(renderer, px, kPillY, kPillW, "L: Update");
     px += kPillW + kPillGap;
     drawQuickPill(renderer, px, kPillY, kPillW, gBgmMuted ? "BGM: Off" : "BGM: On", !gBgmMuted);
+
+    if (const std::string notice = getPinNotice(); !notice.empty()) {
+        const int toastW = textWidth(notice) + 36;
+        const SDL_Rect toast{(kScreenWidth - toastW) / 2, kScreenHeight - kFooterHeight - 98, toastW, 34};
+        fillRect(renderer, toast, SDL_Color{28, 20, 48, 245});
+        drawBorder(renderer, toast, kPinGold, 2);
+        drawText(renderer, toast.x + 18, toast.y + 7, notice, kPinGold);
+    }
 }
 
 } // namespace romm::ui

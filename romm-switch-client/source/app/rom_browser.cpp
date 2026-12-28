@@ -3,6 +3,7 @@
 #include "romm/api.hpp"
 #include "romm/app/app.hpp"
 #include "romm/filesystem.hpp"
+#include "romm/ui/views.hpp"
 #include "romm/json.hpp"
 #include "romm/logger.hpp"
 #include "romm/network.hpp"
@@ -24,6 +25,19 @@ namespace romm {
 namespace {
 
 constexpr int kTraceFramesAfterNavigation = 8;
+
+struct SyncStateEntry {
+    ui::SyncVerifyState state{ui::SyncVerifyState::Idle};
+    int newCount{0};
+};
+
+std::unordered_map<std::string, SyncStateEntry> gPlatformSyncStates;
+bool gSyncCheckRequested = false;
+bool gSyncApplyRequested = false;
+bool gSyncCheckInFlight = false;
+bool gSyncApplyInFlight = false;
+size_t gSyncBaselineCount = 0;
+std::string gSyncTargetPid;
 
 std::string jsonEscape(const std::string& in) {
     std::string out;
@@ -376,13 +390,27 @@ std::optional<RomFetchRequest> openFromCacheOrPlanFetch(App& app, const std::str
                                                         const std::string& name, uint32_t nowMs) {
     Status& status = app.status;
     RomBrowser& browser = app.browser;
+    // Offline-first: always open cached ROMs immediately if present on SD.
     if (status.currentPlatformId == pid && !status.romsAll.empty()) {
-        if (nowMs - browser.currentFetchedAtMs <= kPlatformRomsCacheTtlMs) {
+        status.currentView = Status::View::ROMS;
+        return std::nullopt;
+    }
+    {
+        CachedPlatformRoms disk;
+        if (loadPlatformRomsCache(app.config, pid, disk)) {
+            logLine("Offline-first: loaded " + std::to_string(disk.games.size()) +
+                    " cached ROMs immediately for platform id=" + pid);
+            stashCurrentPlatform(app, pid);
+            status.romsAll = std::move(disk.games);
+            status.romsAllRevision++;
+            rebuildVisibleRoms(app, true);
+            status.currentPlatformId = pid;
+            status.currentPlatformSlug = disk.slug.empty() ? slug : disk.slug;
+            status.currentPlatformName = disk.name.empty() ? name : disk.name;
             status.currentView = Status::View::ROMS;
+            browser.currentIdentifierDigest = disk.identifierDigest;
+            browser.currentFetchedAtMs = nowMs;
             return std::nullopt;
-        }
-        if (!browser.currentIdentifierDigest.empty()) {
-            return probeRequest(pid, slug, name, browser.currentIdentifierDigest);
         }
     }
     auto cached = browser.otherPlatforms.find(pid);
@@ -437,6 +465,26 @@ bool showProbedList(App& app, const RomFetchResult& done) {
 
 void applyProbeResult(App& app, const RomFetchResult& done, AppliedRomFetch& applied) {
     Status& status = app.status;
+    if (gSyncCheckInFlight && done.req.pid == gSyncTargetPid) {
+        if (done.probeFailed) {
+            gSyncCheckInFlight = false;
+            clearNetBusy(status);
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::Offline, 0);
+            logWarn("Sync check failed (offline/unreachable): " + done.error);
+            return;
+        }
+        if (done.probeUnchanged) {
+            gSyncCheckInFlight = false;
+            clearNetBusy(status);
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::InSync, 0);
+            logLine("Sync verified: platform id=" + done.req.pid + " is In sync.");
+            return;
+        }
+        // Digest changed — fetch page 0 to inspect total count vs cached count.
+        applied.nextRequest = pageRequest(done.req.pid, done.req.slug, done.req.name, 0, kRomsFirstPageLimit);
+        status.netBusyWhat = "Checking new games...";
+        return;
+    }
     if (done.probeFailed) {
         logWarn("ROM identifiers probe failed; falling back to full fetch: " + done.error);
     }
@@ -456,6 +504,13 @@ void applyProbeResult(App& app, const RomFetchResult& done, AppliedRomFetch& app
 void applyFetchError(App& app, const RomFetchResult& done, AppliedRomFetch& applied) {
     Status& status = app.status;
     clearNetBusy(status);
+    if ((gSyncCheckInFlight || gSyncApplyInFlight) && done.req.pid == gSyncTargetPid) {
+        gSyncCheckInFlight = false;
+        gSyncApplyInFlight = false;
+        ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::Offline, 0);
+        logWarn("Sync fetch failed for platform id=" + done.req.pid + ": " + done.error);
+        return;
+    }
     if (done.offset != 0) {
         // The list is already on screen; a later page failing only leaves it short.
         logWarn("Background ROM page fetch failed offset=" + std::to_string(done.offset) + ": " + done.error);
@@ -491,6 +546,26 @@ void applyFetchError(App& app, const RomFetchResult& done, AppliedRomFetch& appl
 void applyFirstPage(App& app, RomFetchResult& done, AppliedRomFetch& applied) {
     Status& status = app.status;
     RomBrowser& browser = app.browser;
+    if (gSyncCheckInFlight && done.req.pid == gSyncTargetPid) {
+        gSyncCheckInFlight = false;
+        clearNetBusy(status);
+        const size_t serverTotal = done.totalKnown ? done.total : done.games.size();
+        if (serverTotal > gSyncBaselineCount) {
+            const int diff = static_cast<int>(serverTotal - gSyncBaselineCount);
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::NewGames, diff);
+            logLine("Sync check: " + std::to_string(diff) + " new game(s) available for id=" + done.req.pid);
+        } else {
+            // Count matches (or fewer on server) — mark in sync and keep digest up to date.
+            if (!done.identifierDigest.empty()) {
+                browser.currentIdentifierDigest = done.identifierDigest;
+                savePlatformRomsCache(app.config, status.currentPlatformId, status.currentPlatformSlug,
+                                      status.currentPlatformName, browser.currentIdentifierDigest, status.romsAll);
+            }
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::InSync, 0);
+            logLine("Sync verified: platform id=" + done.req.pid + " is In sync.");
+        }
+        return;
+    }
     applied.count = done.games.size();
     if (!done.games.empty()) {
         applied.firstTitle = done.games[0].title;
@@ -519,6 +594,17 @@ void applyFirstPage(App& app, RomFetchResult& done, AppliedRomFetch& applied) {
         clearNetBusy(status);
         savePlatformRomsCache(app.config, status.currentPlatformId, status.currentPlatformSlug,
                               status.currentPlatformName, browser.currentIdentifierDigest, status.romsAll);
+        for (Platform& p : status.platforms) {
+            if (p.id == status.currentPlatformId) {
+                p.romCount = status.romsAll.size();
+                savePlatformsCache(app.config, status.platforms);
+                break;
+            }
+        }
+        if (gSyncApplyInFlight && done.req.pid == gSyncTargetPid) {
+            gSyncApplyInFlight = false;
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::InSync, 0);
+        }
         startCoverPrefetchForPlatform(app.config, status.romsAll, status.currentPlatformName);
     }
     applied.shown = true;
@@ -550,12 +636,68 @@ void applyNextPage(App& app, RomFetchResult& done, AppliedRomFetch& applied) {
         clearNetBusy(status);
         savePlatformRomsCache(app.config, status.currentPlatformId, status.currentPlatformSlug,
                               status.currentPlatformName, browser.currentIdentifierDigest, status.romsAll);
+        for (Platform& p : status.platforms) {
+            if (p.id == status.currentPlatformId) {
+                p.romCount = status.romsAll.size();
+                savePlatformsCache(app.config, status.platforms);
+                break;
+            }
+        }
+        if (gSyncApplyInFlight && done.req.pid == gSyncTargetPid) {
+            gSyncApplyInFlight = false;
+            ui::setPlatformSyncState(done.req.pid, ui::SyncVerifyState::InSync, 0);
+        }
         startCoverPrefetchForPlatform(app.config, status.romsAll, status.currentPlatformName);
     }
     applied.shown = true;
 }
 
 } // namespace
+
+namespace ui {
+
+void requestPlatformSyncCheck() {
+    gSyncCheckRequested = true;
+}
+
+void requestPlatformSyncApply() {
+    gSyncApplyRequested = true;
+}
+
+bool consumePlatformSyncCheckRequest() {
+    if (!gSyncCheckRequested) {
+        return false;
+    }
+    gSyncCheckRequested = false;
+    return true;
+}
+
+bool consumePlatformSyncApplyRequest() {
+    if (!gSyncApplyRequested) {
+        return false;
+    }
+    gSyncApplyRequested = false;
+    return true;
+}
+
+void setPlatformSyncState(const std::string& pid, SyncVerifyState state, int newCount) {
+    if (pid.empty()) {
+        return;
+    }
+    gPlatformSyncStates[pid] = SyncStateEntry{state, newCount};
+}
+
+SyncVerifyState getPlatformSyncState(const std::string& pid, int& outNewCount) {
+    outNewCount = 0;
+    auto it = gPlatformSyncStates.find(pid);
+    if (it == gPlatformSyncStates.end()) {
+        return SyncVerifyState::Idle;
+    }
+    outNewCount = it->second.newCount;
+    return it->second.state;
+}
+
+} // namespace ui
 
 void startRomBrowserWorkers(RomBrowser& browser) {
     browser.platformJobs.start([](const PlatformListRequest& req) {
@@ -576,6 +718,20 @@ void stopRomBrowserWorkers(RomBrowser& browser) {
 
 void requestPlatformList(App& app) {
     ++app.browser.platformGeneration;
+    // Offline-first: boot straight into cached platforms without waiting on the network.
+    {
+        std::vector<Platform> cachedPlatforms;
+        if (loadPlatformsCache(app.config, cachedPlatforms)) {
+            logLine("Offline-first boot: loaded " + std::to_string(cachedPlatforms.size()) +
+                    " cached platforms immediately.");
+            clearNetBusy(app.status);
+            app.status.platforms = std::move(cachedPlatforms);
+            app.status.selectedPlatformIndex = 0;
+            app.status.currentView = Status::View::PLATFORMS;
+            app.viewChangedThisFrame = true;
+            return;
+        }
+    }
     {
         setNetBusy(app.status, "Connecting to RomM...", SDL_GetTicks());
     }
@@ -665,6 +821,37 @@ void openSelectedPlatform(App& app) {
 }
 
 void pollRomFetch(App& app) {
+    if (ui::consumePlatformSyncCheckRequest() && !app.status.currentPlatformId.empty()) {
+        const std::string& pid = app.status.currentPlatformId;
+        if (!internetConnected()) {
+            ui::setPlatformSyncState(pid, ui::SyncVerifyState::Offline, 0);
+            logLine("Sync check skipped: no internet connection.");
+        } else {
+            gSyncTargetPid = pid;
+            gSyncBaselineCount = app.status.romsAll.size();
+            gSyncCheckInFlight = true;
+            gSyncApplyInFlight = false;
+            ui::setPlatformSyncState(pid, ui::SyncVerifyState::Checking, 0);
+            RomFetchRequest req = app.browser.currentIdentifierDigest.empty()
+                                      ? pageRequest(pid, app.status.currentPlatformSlug, app.status.currentPlatformName,
+                                                    0, kRomsFirstPageLimit)
+                                      : probeRequest(pid, app.status.currentPlatformSlug, app.status.currentPlatformName,
+                                                     app.browser.currentIdentifierDigest);
+            submitRomFetch(app, req, "Checking for updates...", true);
+        }
+    }
+    if (ui::consumePlatformSyncApplyRequest() && !app.status.currentPlatformId.empty()) {
+        const std::string& pid = app.status.currentPlatformId;
+        gSyncTargetPid = pid;
+        gSyncCheckInFlight = false;
+        gSyncApplyInFlight = true;
+        ui::setPlatformSyncState(pid, ui::SyncVerifyState::Checking, 0);
+        submitRomFetch(app,
+                       pageRequest(pid, app.status.currentPlatformSlug, app.status.currentPlatformName, 0,
+                                   kRomsFirstPageLimit),
+                       "Updating library...", true);
+    }
+
     auto done = app.browser.romFetchJobs.pollResult();
     if (!done) {
         return;

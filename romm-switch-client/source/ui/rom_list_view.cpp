@@ -283,19 +283,52 @@ void drawPlatformRail(const FrameContext& frame, int selectedPlatform) {
         y += kRailRowH;
     }
 
-    // Bottom-of-rail toggleable SYNC button
+    // Bottom-of-rail offline-first SYNC button
     const SDL_Rect syncBtn{kRailX + 8, kRailY + kRailH - 46, kRailW - 16, 38};
-    const bool syncing = isCoverSyncActive();
-    fillRect(renderer, syncBtn, syncing ? SDL_Color{42, 168, 96, 255} : kRailItem);
-    drawBorder(renderer, syncBtn, syncing ? SDL_Color{120, 240, 170, 255} : kAccentBorder, 2);
+    const bool syncingCovers = isCoverSyncActive();
+    int newCount = 0;
+    std::string activePid;
+    for (const Platform& p : frame.snap.platforms) {
+        if (p.name == frame.snap.currentPlatformName) {
+            activePid = p.id;
+            break;
+        }
+    }
+    const SyncVerifyState st = getPlatformSyncState(activePid, newCount);
+
+    SDL_Color btnBg = kRailItem;
+    SDL_Color btnBorder = kAccentBorder;
+    SDL_Color textColor = kWhite;
     std::string syncLabel = "SYNC";
-    if (syncing) {
+
+    if (syncingCovers) {
         size_t done = 0;
         size_t total = 0;
         getCoverSyncProgress(done, total);
+        btnBg = SDL_Color{42, 168, 96, 255};
+        btnBorder = SDL_Color{120, 240, 170, 255};
         syncLabel = std::to_string(done) + "/" + std::to_string(total);
+    } else if (st == SyncVerifyState::Checking) {
+        btnBg = SDL_Color{62, 74, 128, 255};
+        btnBorder = SDL_Color{140, 170, 255, 255};
+        syncLabel = "Checking...";
+    } else if (st == SyncVerifyState::InSync) {
+        btnBg = SDL_Color{34, 148, 84, 255};
+        btnBorder = SDL_Color{110, 235, 160, 255};
+        syncLabel = "In sync";
+    } else if (st == SyncVerifyState::NewGames) {
+        btnBg = SDL_Color{176, 126, 26, 255};
+        btnBorder = SDL_Color{245, 200, 76, 255};
+        syncLabel = "+" + std::to_string(std::max(1, newCount)) + " new";
+    } else if (st == SyncVerifyState::Offline) {
+        btnBg = SDL_Color{120, 44, 52, 255};
+        btnBorder = SDL_Color{220, 110, 120, 255};
+        syncLabel = "Offline";
     }
-    drawText(renderer, syncBtn.x + (syncBtn.w - textWidth(syncLabel)) / 2, syncBtn.y + 9, syncLabel, kWhite);
+
+    fillRect(renderer, syncBtn, btnBg);
+    drawBorder(renderer, syncBtn, btnBorder, 2);
+    drawText(renderer, syncBtn.x + (syncBtn.w - textWidth(syncLabel)) / 2, syncBtn.y + 9, syncLabel, textColor);
 }
 
 void drawLetterStrip(const FrameContext& frame) {

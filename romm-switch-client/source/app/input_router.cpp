@@ -41,6 +41,7 @@ void moveSelection(App& app, int delta) {
                 clampStep(status.selectedRomIndex, delta * static_cast<int>(ui::kGridCols), status.roms.size());
             break;
         case Status::View::DETAIL: // up/down on DETAIL steps through the ROM list
+            ui::clearDetailDeleteConfirm();
             status.selectedRomIndex = clampStep(status.selectedRomIndex, delta, status.roms.size());
             break;
         case Status::View::QUEUE:
@@ -170,7 +171,16 @@ bool onDetailAction(App& app, Action action) {
             app.autoStartAfterEnqueue = false;
             queueSelectedRom(app);
             return true;
+        case Action::OpenUpdater: { // L button inside DETAIL deletes installed ROM (two-step confirm)
+            if (!app.status.roms.empty()) {
+                const int sel = std::max(0, std::min(static_cast<int>(app.status.roms.size()) - 1,
+                                                     app.status.selectedRomIndex));
+                ui::triggerDetailDelete(app.status.roms[static_cast<size_t>(sel)], app.config);
+            }
+            return true;
+        }
         case Action::Back: {
+            ui::clearDetailDeleteConfirm();
             app.status.currentView = Status::View::ROMS;
             app.render.traceNextFrames(kTraceFramesAfterNavigation);
             logLine("Back to ROMS from DETAIL.");
@@ -398,7 +408,20 @@ void handleRomGridTouchUp(App& app, float xNorm, float yNorm) {
     const int syncW = ui::kRailW - 16;
     const int syncH = 38;
     if (x >= syncX && x <= syncX + syncW && y >= syncY && y <= syncY + syncH) {
-        ui::toggleCoverSync(app.status.romsAll, app.config);
+        if (ui::isCoverSyncActive()) {
+            ui::toggleCoverSync(app.status.romsAll, app.config);
+            return;
+        }
+        int newCount = 0;
+        const ui::SyncVerifyState st = ui::getPlatformSyncState(app.status.currentPlatformId, newCount);
+        if (st == ui::SyncVerifyState::NewGames) {
+            ui::requestPlatformSyncApply();
+        } else if (st == ui::SyncVerifyState::InSync) {
+            // Re-verify or download any missing cover art sequentially.
+            ui::toggleCoverSync(app.status.romsAll, app.config);
+        } else {
+            ui::requestPlatformSyncCheck();
+        }
         return;
     }
 
@@ -441,15 +464,37 @@ void handleRomGridTouchUp(App& app, float xNorm, float yNorm) {
 } // namespace
 
 namespace {
-std::string retroArchCoreForSlug(const std::string& slugRaw) {
-    const std::string s = util::toLowerAscii(slugRaw);
-    if (s == "snes") return "sdmc:/retroarch/cores/snes9x_libretro_libnx.nro";
-    if (s == "gb" || s == "gbc" || s == "gba") return "sdmc:/retroarch/cores/mgba_libretro_libnx.nro";
-    if (s == "genesis" || s == "megadrive" || s == "gamegear" || s == "mastersystem" || s == "segacd") {
-        return "sdmc:/retroarch/cores/genesis_plus_gx_libretro_libnx.nro";
+void activatePinnedGame(App& app, size_t pinIdx) {
+    const auto& pinned = ui::getPinnedGames(app.config);
+    if (pinIdx >= pinned.size()) {
+        return;
     }
-    if (s == "nes") return "sdmc:/retroarch/cores/fceumm_libretro_libnx.nro";
-    return {};
+    const Game& g = pinned[pinIdx];
+    // Load the game's platform offline-first so pressing B from DETAIL lands in its list.
+    for (size_t i = 0; i < app.status.platforms.size(); ++i) {
+        if (app.status.platforms[i].id == g.platformId ||
+            (!g.platformSlug.empty() && app.status.platforms[i].slug == g.platformSlug)) {
+            app.status.selectedPlatformIndex = static_cast<int>(i);
+            ui::setHomeFocusOnFavorites(false);
+            openSelectedPlatform(app);
+            break;
+        }
+    }
+    for (size_t i = 0; i < app.status.roms.size(); ++i) {
+        if (app.status.roms[i].id == g.id) {
+            app.status.selectedRomIndex = static_cast<int>(i);
+            app.status.currentView = Status::View::DETAIL;
+            app.render.traceNextFrames(kTraceFramesAfterNavigation);
+            app.viewChangedThisFrame = true;
+            return;
+        }
+    }
+    // If an active filter (such as Installed) hid this pinned game, still open its DETAIL page.
+    app.status.roms.insert(app.status.roms.begin(), g);
+    app.status.selectedRomIndex = 0;
+    app.status.currentView = Status::View::DETAIL;
+    app.render.traceNextFrames(kTraceFramesAfterNavigation);
+    app.viewChangedThisFrame = true;
 }
 
 void handleHomeTouchUp(App& app, float xNorm, float yNorm) {
@@ -459,23 +504,16 @@ void handleHomeTouchUp(App& app, float xNorm, float yNorm) {
     const int platIdx = ui::hitTestPlatformCard(x, y, app.status.platforms.size(), app.status.selectedPlatformIndex);
     if (platIdx >= 0) {
         app.status.selectedPlatformIndex = platIdx;
+        ui::setHomeFocusOnFavorites(false);
         openSelectedPlatform(app);
         return;
     }
 
     const int pinIdx = ui::hitTestPinnedTile(x, y, app.config);
     if (pinIdx >= 0) {
-        const auto& pinned = ui::getPinnedGames(app.config);
-        if (static_cast<size_t>(pinIdx) < pinned.size()) {
-            const Game& g = pinned[static_cast<size_t>(pinIdx)];
-            const std::string romPath = findInstalledRomPath(g, app.config);
-            const std::string corePath = retroArchCoreForSlug(g.platformSlug);
-            if (!romPath.empty() && !corePath.empty()) {
-                app.pendingLaunchCore = corePath;
-                app.pendingLaunchRom = romPath;
-                app.running = false;
-            }
-        }
+        ui::setHomeFocusOnFavorites(true);
+        ui::setHomeSelectedPin(pinIdx);
+        activatePinnedGame(app, static_cast<size_t>(pinIdx));
         return;
     }
 
@@ -520,6 +558,63 @@ void handlePendingInput(App& app) {
                 handleHomeTouchUp(app, event.tfinger.x, event.tfinger.y);
                 continue;
             }
+            if (event.type == SDL_CONTROLLERBUTTONDOWN) {
+                app.lastInputMs = app.nowMs;
+                const auto btn = event.cbutton.button;
+                const auto& pinned = ui::getPinnedGames(app.config);
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_LEFT) {
+                    if (ui::isHomeFocusOnFavorites()) {
+                        ui::moveHomeHorizontal(-1, app.status.platforms.size(), app.config);
+                    } else if (!app.status.platforms.empty()) {
+                        const int n = static_cast<int>(app.status.platforms.size());
+                        app.status.selectedPlatformIndex = (app.status.selectedPlatformIndex - 1 + n) % n;
+                    }
+                    continue;
+                }
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) {
+                    if (ui::isHomeFocusOnFavorites()) {
+                        ui::moveHomeHorizontal(1, app.status.platforms.size(), app.config);
+                    } else if (!app.status.platforms.empty()) {
+                        const int n = static_cast<int>(app.status.platforms.size());
+                        app.status.selectedPlatformIndex = (app.status.selectedPlatformIndex + 1) % n;
+                    }
+                    continue;
+                }
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_DOWN) {
+                    if (!pinned.empty()) {
+                        ui::setHomeFocusOnFavorites(true);
+                        if (ui::getHomeSelectedPin() >= static_cast<int>(pinned.size())) {
+                            ui::setHomeSelectedPin(0);
+                        }
+                    }
+                    continue;
+                }
+                if (btn == SDL_CONTROLLER_BUTTON_DPAD_UP) {
+                    ui::setHomeFocusOnFavorites(false);
+                    continue;
+                }
+                if (btn == SDL_CONTROLLER_BUTTON_RIGHTSTICK && ui::isHomeFocusOnFavorites() && !pinned.empty()) {
+                    const int idx = std::max(0, std::min(static_cast<int>(pinned.size()) - 1, ui::getHomeSelectedPin()));
+                    ui::togglePinGame(pinned[static_cast<size_t>(idx)], app.config);
+                    continue;
+                }
+                if (btn == SDL_CONTROLLER_BUTTON_A && ui::isHomeFocusOnFavorites() && !pinned.empty()) {
+                    const int idx = std::max(0, std::min(static_cast<int>(pinned.size()) - 1, ui::getHomeSelectedPin()));
+                    activatePinnedGame(app, static_cast<size_t>(idx));
+                    continue;
+                }
+            }
+        }
+        if (app.status.currentView == Status::View::DETAIL && event.type == SDL_FINGERUP) {
+            app.lastInputMs = app.nowMs;
+            const int x = static_cast<int>(event.tfinger.x * ui::kScreenWidth);
+            const int y = static_cast<int>(event.tfinger.y * ui::kScreenHeight);
+            if (ui::hitTestDetailDeleteButton(x, y) && !app.status.roms.empty()) {
+                const int sel = std::max(0, std::min(static_cast<int>(app.status.roms.size()) - 1,
+                                                     app.status.selectedRomIndex));
+                ui::triggerDetailDelete(app.status.roms[static_cast<size_t>(sel)], app.config);
+            }
+            continue;
         }
         if (app.status.currentView == Status::View::ROMS) {
             if (event.type == SDL_FINGERDOWN) {

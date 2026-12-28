@@ -134,9 +134,30 @@ bool isGamePinned(const std::string& gameId, const Config& config);
 std::string getPinNotice(); // non-empty while a toast message is active
 const std::vector<Game>& getPinnedGames(const Config& config);
 void toggleBgmMute();
+
+// Offline-first platform sync verification state
+enum class SyncVerifyState { Idle, Checking, InSync, NewGames, Offline };
+void requestPlatformSyncCheck();
+void requestPlatformSyncApply();
+bool consumePlatformSyncCheckRequest();
+bool consumePlatformSyncApplyRequest();
+void setPlatformSyncState(const std::string& pid, SyncVerifyState state, int newCount = 0);
+SyncVerifyState getPlatformSyncState(const std::string& pid, int& outNewCount);
 int hitTestPlatformCard(int x, int y, size_t total, int selected);
 int hitTestPinnedTile(int x, int y, const Config& config);
 int hitTestHomePill(int x, int y);
+
+// Detail view ROM delete helpers (two-step confirm)
+void clearDetailDeleteConfirm();
+bool hitTestDetailDeleteButton(int x, int y);
+void triggerDetailDelete(const Game& game, const Config& config);
+
+// Home Menu 2D focus navigation (Systems row <-> Pinned Favorites strip)
+bool isHomeFocusOnFavorites();
+void setHomeFocusOnFavorites(bool onFavorites);
+int getHomeSelectedPin();
+void setHomeSelectedPin(int idx);
+void moveHomeHorizontal(int delta, size_t platformCount, const Config& config);
 void drawRomListView(const FrameContext& frame, ViewChrome& chrome);
 void drawDetailView(const FrameContext& frame, ViewChrome& chrome);
 void drawQueueView(const FrameContext& frame, ViewChrome& chrome);

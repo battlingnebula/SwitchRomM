@@ -108,7 +108,11 @@ int main(int argc, char** argv) {
     }
     app.render.covers.stop();
     if (!app.pendingLaunchCore.empty() && !app.pendingLaunchRom.empty()) {
-        const std::string args = """ + app.pendingLaunchCore + "" "" + app.pendingLaunchRom + """;
+        const std::string& core = app.pendingLaunchCore;
+        const std::string& rom = app.pendingLaunchRom;
+        const bool needsQuotes = (rom.find(' ') != std::string::npos);
+        const std::string args = core + " " + (needsQuotes ? ("\"" + rom + "\"") : rom);
+        romm::logLine("envSetNextLoad core=" + core + " args=" + args);
         envSetNextLoad(app.pendingLaunchCore.c_str(), args.c_str());
     }
     romm::stopSystemServices();

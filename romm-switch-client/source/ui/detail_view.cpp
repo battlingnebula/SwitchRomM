@@ -1,13 +1,38 @@
 #include "romm/filesystem.hpp"
+#include "romm/logger.hpp"
 #include "romm/text.hpp"
 #include "romm/ui/font.hpp"
 #include "romm/ui/views.hpp"
+
+#include <filesystem>
+#include <string>
 
 namespace romm::ui {
 
 namespace {
 
 constexpr SDL_Color kCoverPlaceholder{90, 125, 180, 255};
+constexpr SDL_Color kDeleteBg{132, 38, 48, 255};
+constexpr SDL_Color kDeleteBorder{230, 108, 118, 255};
+constexpr SDL_Color kConfirmBg{196, 56, 36, 255};
+constexpr SDL_Color kConfirmBorder{255, 200, 110, 255};
+
+constexpr SDL_Rect kDeleteBtnRect{970, 294, 224, 42};
+constexpr Uint32 kConfirmTimeoutMs = 4000;
+constexpr Uint32 kToastDurationMs = 2600;
+
+std::string gConfirmGameId;
+Uint32 gConfirmUntilMs = 0;
+std::string gDeleteNotice;
+Uint32 gDeleteNoticeUntilMs = 0;
+
+void drawOutline(SDL_Renderer* renderer, const SDL_Rect& rect, SDL_Color color, int thickness = 2) {
+    SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
+    for (int t = 0; t < thickness; ++t) {
+        SDL_Rect r{rect.x - t, rect.y - t, rect.w + t * 2, rect.h + t * 2};
+        SDL_RenderDrawRect(renderer, &r);
+    }
+}
 
 void drawCoverPlaceholder(SDL_Renderer* renderer, const SDL_Rect& cover, const char* message) {
     fillRect(renderer, cover, kCoverPlaceholder);
@@ -31,7 +56,66 @@ void drawCover(const FrameContext& frame, const Game& game, const SDL_Rect& cove
     SDL_RenderDrawRect(frame.renderer, &outline);
 }
 
+void setDeleteNotice(const std::string& msg) {
+    gDeleteNotice = msg;
+    gDeleteNoticeUntilMs = SDL_GetTicks() + kToastDurationMs;
+}
+
+bool isConfirming(const std::string& gameId) {
+    if (gameId.empty() || gConfirmGameId != gameId) {
+        return false;
+    }
+    if (SDL_GetTicks() >= gConfirmUntilMs) {
+        gConfirmGameId.clear();
+        return false;
+    }
+    return true;
+}
+
 } // namespace
+
+void clearDetailDeleteConfirm() {
+    gConfirmGameId.clear();
+    gConfirmUntilMs = 0;
+}
+
+bool hitTestDetailDeleteButton(int x, int y) {
+    return x >= kDeleteBtnRect.x && x <= kDeleteBtnRect.x + kDeleteBtnRect.w &&
+           y >= kDeleteBtnRect.y && y <= kDeleteBtnRect.y + kDeleteBtnRect.h;
+}
+
+void triggerDetailDelete(const Game& game, const Config& config) {
+    const std::string path = findInstalledRomPath(game, config);
+    if (path.empty()) {
+        clearDetailDeleteConfirm();
+        return;
+    }
+    if (!isConfirming(game.id)) {
+        gConfirmGameId = game.id;
+        gConfirmUntilMs = SDL_GetTicks() + kConfirmTimeoutMs;
+        setDeleteNotice("Press L or tap Delete again to confirm");
+        return;
+    }
+
+    clearDetailDeleteConfirm();
+    std::error_code ec;
+    const std::filesystem::path target(path);
+    const bool isDir = std::filesystem::is_directory(target, ec);
+    ec.clear();
+    if (isDir) {
+        std::filesystem::remove_all(target, ec);
+    } else {
+        std::filesystem::remove(target, ec);
+    }
+
+    if (ec) {
+        logWarn("Delete ROM failed for " + path + ": " + ec.message());
+        setDeleteNotice("Delete failed: " + ec.message());
+    } else {
+        logLine("Deleted installed ROM: " + path);
+        setDeleteNotice("Deleted from SD (saves kept)");
+    }
+}
 
 void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
     SDL_Renderer* renderer = frame.renderer;
@@ -45,7 +129,7 @@ void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
     const Game& game = frame.snap.romsVisible[0];
     const bool installed = !findInstalledRomPath(game, frame.config).empty();
     chrome.header = "DETAIL [" + fitText(game.title, 760) + "]";
-    chrome.controls = installed ? "A=play X=install -=queue Y=view queue B=back Plus=exit"
+    chrome.controls = installed ? "A=play X=install L=delete -=queue Y=view queue B=back Plus=exit"
                                 : "X=install -=queue Y=view queue B=back Plus=exit";
 
     const SDL_Rect cover{70, 110, 240, 240};
@@ -70,6 +154,25 @@ void drawDetailView(const FrameContext& frame, ViewChrome& chrome) {
     field("FsName=", game.fsName);
     field("Status=", installed ? "Installed" : "Not installed");
     drawText(renderer, textX, y, "Queue size=" + std::to_string(frame.snap.queueCount), kWhite);
+
+    if (installed) {
+        const bool confirming = isConfirming(game.id);
+        const std::string label = confirming ? "Confirm Delete?" : "L: Delete ROM";
+        fillRect(renderer, kDeleteBtnRect, confirming ? kConfirmBg : kDeleteBg);
+        drawOutline(renderer, kDeleteBtnRect, confirming ? kConfirmBorder : kDeleteBorder, 2);
+        drawText(renderer, kDeleteBtnRect.x + (kDeleteBtnRect.w - textWidth(label)) / 2,
+                 kDeleteBtnRect.y + 9, label, kWhite);
+    }
+
+    if (!gDeleteNotice.empty() && SDL_GetTicks() < gDeleteNoticeUntilMs) {
+        const int toastW = textWidth(gDeleteNotice) + 36;
+        const SDL_Rect toast{(kScreenWidth - toastW) / 2, kScreenHeight - kFooterHeight - 56, toastW, 36};
+        fillRect(renderer, toast, SDL_Color{28, 20, 48, 245});
+        drawOutline(renderer, toast, kConfirmBorder, 2);
+        drawText(renderer, toast.x + 18, toast.y + 8, gDeleteNotice, kConfirmBorder);
+    } else if (!gDeleteNotice.empty()) {
+        gDeleteNotice.clear();
+    }
 }
 
 } // namespace romm::ui
