@@ -149,6 +149,8 @@ int hitTestHomePill(int x, int y);
 
 // Detail view ROM delete helpers (two-step confirm)
 void clearDetailDeleteConfirm();
+bool hitTestDetailPrimaryButton(int x, int y);
+bool hitTestDetailPinButton(int x, int y);
 bool hitTestDetailDeleteButton(int x, int y);
 void triggerDetailDelete(const Game& game, const Config& config);
 

@@ -609,10 +609,22 @@ void handlePendingInput(App& app) {
             app.lastInputMs = app.nowMs;
             const int x = static_cast<int>(event.tfinger.x * ui::kScreenWidth);
             const int y = static_cast<int>(event.tfinger.y * ui::kScreenHeight);
-            if (ui::hitTestDetailDeleteButton(x, y) && !app.status.roms.empty()) {
+            if (!app.status.roms.empty()) {
                 const int sel = std::max(0, std::min(static_cast<int>(app.status.roms.size()) - 1,
                                                      app.status.selectedRomIndex));
-                ui::triggerDetailDelete(app.status.roms[static_cast<size_t>(sel)], app.config);
+                const Game& g = app.status.roms[static_cast<size_t>(sel)];
+                if (ui::hitTestDetailPrimaryButton(x, y)) {
+                    if (!findInstalledRomPath(g, app.config).empty()) {
+                        launchSelectedRom(app);
+                    } else {
+                        app.autoStartAfterEnqueue = true;
+                        queueSelectedRom(app);
+                    }
+                } else if (ui::hitTestDetailPinButton(x, y)) {
+                    ui::togglePinGame(g, app.config);
+                } else if (ui::hitTestDetailDeleteButton(x, y)) {
+                    ui::triggerDetailDelete(g, app.config);
+                }
             }
             continue;
         }

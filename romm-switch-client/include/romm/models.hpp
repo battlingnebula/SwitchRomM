@@ -32,6 +32,13 @@ struct Game {
     std::string coverUrl;
     std::string region;
     std::vector<std::string> genres;
+    std::string platformName;
+    std::string releaseDate;
+    std::string summary;
+    std::string players;
+    std::vector<std::string> developers;
+    std::vector<std::string> publishers;
+    std::vector<std::string> franchises;
     uint64_t sizeBytes{0};
     std::string downloadUrl;
     std::vector<RomFile> files; // full file list from API detail

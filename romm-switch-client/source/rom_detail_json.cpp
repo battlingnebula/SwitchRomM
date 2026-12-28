@@ -5,6 +5,7 @@
 #include "romm/util.hpp"
 
 #include <cstdlib>
+#include <ctime>
 
 // /api/roms/{id}: a ROM's files, where each goes in the download folder, and which one is "the ROM".
 namespace romm {
@@ -118,6 +119,111 @@ struct PrimaryFile {
 
 } // namespace
 
+void readStringList(json::Value arr, std::vector<std::string>& out) {
+    if (!arr.isArray()) {
+        return;
+    }
+    out.clear();
+    for (json::Value item : arr.items()) {
+        if (auto s = item.string(); s && !s->empty()) {
+            out.push_back(*s);
+        } else if (item.isObject()) {
+            if (auto name = item["name"].string(); name && !name->empty()) {
+                out.push_back(*name);
+            }
+        }
+    }
+}
+
+std::string formatReleaseDate(json::Value val) {
+    if (auto s = val.string(); s && !s->empty()) {
+        return *s;
+    }
+    if (val.isNumber()) {
+        int64_t ts = val.integer().value_or(0);
+        if (ts > 100000000000LL) {
+            ts /= 1000; // milliseconds -> seconds
+        }
+        if (ts > 0) {
+            const std::time_t t = static_cast<std::time_t>(ts);
+            std::tm tmBuf{};
+            if (gmtime_r(&t, &tmBuf)) {
+                char buf[32];
+                if (std::strftime(buf, sizeof(buf), "%b %d, %Y", &tmBuf) > 0) {
+                    return std::string(buf);
+                }
+            }
+        }
+    }
+    return {};
+}
+
+void readRomMetadata(json::Value obj, Game& g) {
+    if (auto pn = obj["platform_display_name"].string(); pn && !pn->empty()) {
+        g.platformName = *pn;
+    } else if (auto pn2 = obj["platform_name"].string(); pn2 && !pn2->empty()) {
+        g.platformName = *pn2;
+    }
+
+    if (auto sum = obj["summary"].string(); sum && !sum->empty()) {
+        g.summary = *sum;
+    }
+
+    if (g.region.empty() && obj["regions"].isArray()) {
+        std::vector<std::string> regions;
+        readStringList(obj["regions"], regions);
+        if (!regions.empty()) {
+            g.region = regions[0];
+        }
+    }
+
+    if (obj["genres"].isArray()) {
+        readStringList(obj["genres"], g.genres);
+    }
+
+    const json::Value meta = obj["metadatum"];
+    if (meta.isObject()) {
+        if (g.summary.empty()) {
+            if (auto sum = meta["summary"].string(); sum && !sum->empty()) {
+                g.summary = *sum;
+            }
+        }
+        const std::string rd = formatReleaseDate(meta["first_release_date"]);
+        if (!rd.empty()) {
+            g.releaseDate = rd;
+        }
+        if (g.genres.empty() && meta["genres"].isArray()) {
+            readStringList(meta["genres"], g.genres);
+        }
+        if (meta["companies"].isArray()) {
+            readStringList(meta["companies"], g.developers);
+        }
+        if (meta["developers"].isArray()) {
+            readStringList(meta["developers"], g.developers);
+        }
+        if (meta["publishers"].isArray()) {
+            readStringList(meta["publishers"], g.publishers);
+        }
+        if (meta["franchises"].isArray()) {
+            readStringList(meta["franchises"], g.franchises);
+        }
+        if (meta["game_modes"].isArray()) {
+            std::vector<std::string> modes;
+            readStringList(meta["game_modes"], modes);
+            if (!modes.empty()) {
+                g.players = modes[0];
+            }
+        }
+    }
+
+    if (g.releaseDate.empty()) {
+        const std::string rd = formatReleaseDate(obj["first_release_date"]);
+        if (!rd.empty()) {
+            g.releaseDate = rd;
+        }
+    }
+}
+
 bool parseDetailedRom(const Config& cfg, const std::string& body, Game& g, std::string& outError, ErrorInfo* outInfo) {
     json::Document doc;
     if (!doc.parse(body) || !doc.root().isObject()) {
@@ -126,6 +232,7 @@ bool parseDetailedRom(const Config& cfg, const std::string& body, Game& g, std::
     }
     const json::Value obj = doc.root();
     readCoverUrl(obj, cfg.serverUrl, g.coverUrl);
+    readRomMetadata(obj, g);
 
     if (!obj["files"].isArray()) {
         setApiError(outError, outInfo, "DetailedRom has no files array", ErrorCategory::Data);
